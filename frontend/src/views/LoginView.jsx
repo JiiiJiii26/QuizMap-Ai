@@ -1,0 +1,297 @@
+import React, { useEffect, useState } from 'react';
+import { useAuth } from '../context/AuthContext';
+import { get, post } from '../api';
+
+export function LoginView() {
+  const { login, register } = useAuth();
+  const [mode, setMode] = useState('login');
+  const [username, setUsername] = useState('');
+  const [password, setPassword] = useState('');
+  const [fullName, setFullName] = useState('');
+  const [email, setEmail] = useState('');
+  const [classId, setClassId] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [classes, setClasses] = useState([]);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState('');
+  const [fieldErrors, setFieldErrors] = useState({});
+  const [forgotMsg, setForgotMsg] = useState('');
+  const [showForgot, setShowForgot] = useState(false);
+
+  useEffect(() => {
+    if (mode !== 'register' || classes.length > 0) return;
+    get('/api/auth/classes')
+      .then((res) => {
+        const list = res.classes || [];
+        setClasses(list);
+        if (list.length > 0) setClassId((cur) => cur || list[0].id);
+      })
+      .catch(() => {});
+  }, [mode, classes.length]);
+
+  const switchMode = (nextMode) => {
+    setMode(nextMode);
+    setError('');
+    setFieldErrors({});
+    setForgotMsg('');
+    setShowForgot(false);
+  };
+
+  const handleSubmit = async (e) => {
+    e.preventDefault();
+    setError('');
+    setFieldErrors({});
+
+    if (mode === 'register') {
+      if (password !== confirmPassword) {
+        setError('Please fix the highlighted fields.');
+        setFieldErrors({ confirmPassword: 'Passwords do not match.' });
+        return;
+      }
+      setLoading(true);
+      try {
+        await register({
+          full_name: fullName,
+          username,
+          email,
+          class_id: classId,
+          password,
+        });
+      } catch (err) {
+        setError(err.message || 'Registration failed.');
+        if (err.details) setFieldErrors(err.details);
+      } finally {
+        setLoading(false);
+      }
+      return;
+    }
+
+    setLoading(true);
+    try {
+      await login(username, password);
+    } catch (err) {
+      setError(err.message || 'Login failed.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const fill = (u, p) => {
+    switchMode('login');
+    setUsername(u);
+    setPassword(p);
+  };
+
+  const handleForgot = async () => {
+    if (!username) {
+      setForgotMsg('Please enter your username above first.');
+      return;
+    }
+    try {
+      const res = await post('/api/auth/forgot', { username });
+      setForgotMsg(res.message);
+    } catch (err) {
+      setForgotMsg(err.message);
+    }
+  };
+
+  return (
+    <div className="login-wrap">
+      <section className="login-art">
+        <div className="brand" style={{ color: '#fff' }}>
+          <span className="logo" style={{ background: 'rgba(255,255,255,.2)' }}>
+            <svg width="18" height="18" viewBox="0 0 32 32" fill="none">
+              <path d="M5 23 L13 11 L19 18 L27 7" stroke="#fff" strokeWidth="3.4" strokeLinecap="round" strokeLinejoin="round" />
+            </svg>
+          </span>{' '}
+          QuizMap AI
+        </div>
+        <h1>
+          Find the gap.
+          <br />
+          Fix the misconception.
+        </h1>
+        <p>
+          Competency-based Grade 8 Mathematics assessment on systems of linear equations in two
+          variables, with teacher-reviewed AI feedback.
+        </p>
+        <ul>
+          <li>Instant, rule-based scoring that never waits for AI</li>
+          <li>Misconception flags stay advisory until a teacher confirms</li>
+          <li>Pre-test vs post-test growth with Hake's normalized gain</li>
+        </ul>
+      </section>
+
+      <section className="login-form">
+        <form className="login-card card stack" onSubmit={handleSubmit} noValidate>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 12 }}>
+            <div>
+              <h2>{mode === 'login' ? 'Log in' : 'Create student account'}</h2>
+              <div className="muted small">
+                {mode === 'login'
+                  ? 'Sign in with your QuizMap AI account.'
+                  : 'Register as a student to take Grade 8 Math assessments.'}
+              </div>
+            </div>
+            <button
+              type="button"
+              className="btn sm"
+              onClick={() => switchMode(mode === 'login' ? 'register' : 'login')}
+            >
+              {mode === 'login' ? 'Register' : 'Back to login'}
+            </button>
+          </div>
+
+          {error && (
+            <div className="banner bad" role="alert">
+              {error}
+            </div>
+          )}
+
+          {mode === 'register' && (
+            <>
+              <div className="field">
+                <label htmlFor="fullName">Full name</label>
+                <input
+                  id="fullName"
+                  value={fullName}
+                  onChange={(e) => setFullName(e.target.value)}
+                  autoComplete="name"
+                  required
+                  autoFocus
+                />
+                {fieldErrors.full_name && <div className="small" style={{ color: 'var(--bad)' }}>{fieldErrors.full_name}</div>}
+              </div>
+
+              <div className="field">
+                <label htmlFor="email">Email</label>
+                <input
+                  id="email"
+                  type="email"
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  autoComplete="email"
+                  required
+                />
+                {fieldErrors.email && <div className="small" style={{ color: 'var(--bad)' }}>{fieldErrors.email}</div>}
+              </div>
+
+              <div className="field">
+                <label htmlFor="classId">Class section</label>
+                <select
+                  id="classId"
+                  value={classId}
+                  onChange={(e) => setClassId(e.target.value)}
+                >
+                  {classes.length === 0 ? (
+                    <option value="">Default class</option>
+                  ) : (
+                    classes.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.name}
+                      </option>
+                    ))
+                  )}
+                </select>
+                {fieldErrors.class_id && <div className="small" style={{ color: 'var(--bad)' }}>{fieldErrors.class_id}</div>}
+              </div>
+            </>
+          )}
+
+          <div className="field">
+            <label htmlFor="username">{mode === 'login' ? 'Username or email' : 'Username'}</label>
+            <input
+              id="username"
+              value={username}
+              onChange={(e) => setUsername(e.target.value)}
+              autoComplete="username"
+              required
+              autoFocus={mode === 'login'}
+            />
+            {fieldErrors.username && <div className="small" style={{ color: 'var(--bad)' }}>{fieldErrors.username}</div>}
+          </div>
+
+          <div className="field">
+            <label htmlFor="password">Password</label>
+            <input
+              id="password"
+              type="password"
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
+              required
+            />
+            {fieldErrors.password && <div className="small" style={{ color: 'var(--bad)' }}>{fieldErrors.password}</div>}
+          </div>
+
+          {mode === 'register' && (
+            <div className="field">
+              <label htmlFor="confirmPassword">Confirm password</label>
+              <input
+                id="confirmPassword"
+                type="password"
+                value={confirmPassword}
+                onChange={(e) => setConfirmPassword(e.target.value)}
+                autoComplete="new-password"
+                required
+              />
+              {fieldErrors.confirmPassword && (
+                <div className="small" style={{ color: 'var(--bad)' }}>{fieldErrors.confirmPassword}</div>
+              )}
+            </div>
+          )}
+
+          <button className="btn primary" type="submit" disabled={loading} style={{ width: '100%' }}>
+            {loading ? <span className="spinner" /> : mode === 'login' ? 'Log In' : 'Create Student Account'}
+          </button>
+
+          {mode === 'login' && (
+            <div className="small">
+              <a
+                href="#"
+                onClick={(e) => {
+                  e.preventDefault();
+                  setShowForgot(!showForgot);
+                  setForgotMsg('');
+                }}
+              >
+                Forgot password?
+              </a>
+            </div>
+          )}
+
+          {mode === 'login' && showForgot && (
+            <div className="banner info stack">
+              <div>Enter your username above, then click request to notify your Administrator.</div>
+              {forgotMsg && <div className="muted small"><b>{forgotMsg}</b></div>}
+              <button type="button" className="btn sm" onClick={handleForgot}>
+                Request reset
+              </button>
+            </div>
+          )}
+
+          <div className="small muted" style={{ borderTop: '1px solid var(--line)', paddingTop: 12 }}>
+            <b>Demo accounts</b> (click to fill)
+            <div className="demo-accts">
+              <button type="button" className="chip" onClick={() => fill('admin', 'admin123')}>
+                admin
+              </button>
+              <button type="button" className="chip" onClick={() => fill('teacher1', 'teacher123')}>
+                teacher1
+              </button>
+              <button type="button" className="chip" onClick={() => fill('student1', 'student123')}>
+                student1
+              </button>
+              <button type="button" className="chip" onClick={() => fill('student2', 'student123')}>
+                student2
+              </button>
+              <button type="button" className="chip" onClick={() => fill('student3', 'student123')}>
+                student3
+              </button>
+            </div>
+          </div>
+        </form>
+      </section>
+    </div>
+  );
+}

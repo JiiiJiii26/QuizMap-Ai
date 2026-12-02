@@ -1,0 +1,310 @@
+// End-to-end checks of SRS/SDD rules against a real server process with a throwaway database.
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { spawn } = require('node:child_process');
+const path = require('node:path');
+const os = require('node:os');
+const fs = require('node:fs');
+
+const PORT = 3900 + Math.floor(Math.random() * 90);
+const BASE = `http://localhost:${PORT}`;
+const DB = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'qm-')), 'db.json');
+let server;
+
+class Client {
+  constructor() { this.cookie = ''; }
+  async call(method, url, body) {
+    const res = await fetch(BASE + url, {
+      method, headers: { 'Content-Type': 'application/json', Cookie: this.cookie }, body: body ? JSON.stringify(body) : undefined,
+    });
+    const set = res.headers.get('set-cookie');
+    if (set) this.cookie = set.split(';')[0];
+    const text = await res.text();
+    let json; try { json = JSON.parse(text); } catch { json = text; }
+    return { status: res.status, body: json };
+  }
+  get(u) { return this.call('GET', u); }
+  post(u, b) { return this.call('POST', u, b || {}); }
+  patch(u, b) { return this.call('PATCH', u, b); }
+  async login(username, password) { return this.post('/api/auth/login', { username, password }); }
+}
+const as = async (u, p) => { const c = new Client(); const r = await c.login(u, p); assert.equal(r.status, 200, `login ${u}`); return c; };
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+test.before(async () => {
+  server = spawn(process.execPath, ['server.js'], { cwd: path.join(__dirname, '..'), env: { ...process.env, PORT, DB_FILE: DB }, stdio: 'pipe' });
+  await new Promise((resolve, reject) => {
+    server.stdout.on('data', (d) => String(d).includes('running at') && resolve());
+    server.on('error', reject);
+    setTimeout(() => reject(new Error('server did not start')), 20000);
+  });
+});
+test.after(() => server && server.kill());
+
+// ---------------- pure logic ----------------
+test('item generators: exactly one correct answer, and it satisfies the equations', () => {
+  const F = require('../src/data/itemFactory');
+  let n = 0;
+  for (const form of ['PRE_FORM', 'POST_FORM', 'PRACTICE_FORM']) for (const [fn, p] of F[form]) {
+    const it = F[fn](p); n++;
+    assert.equal(it.options.filter((o) => o.correct).length, 1);
+    const s = it.solution;
+    (s.eqs || []).forEach(([a, b, c]) => assert.ok(Math.abs(a * s.x + b * s.y - c) < 1e-9, `${fn} ${JSON.stringify(p)}`));
+    (s.lines || []).forEach(([m, c]) => assert.ok(Math.abs(m * s.x + c - s.y) < 1e-9));
+  }
+  assert.equal(n, 28);
+});
+
+test('Hake gain: (post-pre)/(100-pre); undefined at pre=100', () => {
+  const { hakeGain, gainCategory } = require('../src/services/analytics');
+  assert.equal(hakeGain(40, 70), 0.5);
+  assert.equal(hakeGain(50, 40), -0.2);
+  assert.equal(hakeGain(100, 100), null);
+  assert.deepEqual([0.7, 0.5, 0.29, null].map(gainCategory), ['high', 'medium', 'low', 'n/a']);
+});
+
+test('diagnostic engine: one wrong answer = "single" (weak); repeated tag = "pattern"', () => {
+  const { diagnose } = require('../src/services/diagnostic');
+  const items = ['a', 'b', 'c'].map((id) => ({ id, options: [{ id: 'A', correct: true }, { id: 'B', correct: false, misconception_code: 'ORDER_SWAP' }] }));
+  const one = diagnose(items, [{ item_id: 'a', selected_option_id: 'B', is_correct: false }, { item_id: 'b', selected_option_id: 'A', is_correct: true }]);
+  assert.equal(one.length, 1); assert.equal(one[0].confidence, 'single');
+  const two = diagnose(items, [{ item_id: 'a', selected_option_id: 'B', is_correct: false }, { item_id: 'c', selected_option_id: 'B', is_correct: false }]);
+  assert.ok(two.every((f) => f.confidence === 'pattern' && f.evidence_count === 2));
+  assert.equal(diagnose(items, [{ item_id: 'a', selected_option_id: null, is_correct: false }]).length, 0, 'blank answers never flag');
+});
+
+test('AI prompt contains no student identity', () => {
+  const { buildPrompt } = require('../src/services/ai');
+  const p = buildPrompt({ item: { stem: 'Solve.', system: ['x + y = 3'] }, chosenText: '(1, 2)', taxonomy: { label: 'L', description: 'D' } });
+  assert.ok(!/student\d|Juan|username|class/i.test(p));
+});
+
+// ---------------- UC-1.1 login / security ----------------
+test('UC-1.1: wrong password, then role-based dashboards, then logout', async () => {
+  const c = new Client();
+  assert.equal((await c.login('student1', 'nope')).status, 401);
+  const ok = await c.login('student1', 'student123');
+  assert.equal(ok.status, 200); assert.equal(ok.body.user.role, 'student');
+  assert.equal((await c.get('/api/auth/me')).body.user.username, 'student1');
+  assert.equal(JSON.stringify(ok.body).includes('password'), false, 'no password data leaks');
+  await c.post('/api/auth/logout'); c.cookie = '';
+  assert.equal((await c.get('/api/auth/me')).status, 401);
+});
+
+test('student registration creates a student account, rejects duplicates, and enforces student role', async () => {
+  const c = new Client();
+  const clsRes = await c.get('/api/auth/classes');
+  assert.equal(clsRes.status, 200);
+  assert.ok(clsRes.body.classes.length >= 1);
+  const chosenClass = clsRes.body.classes[clsRes.body.classes.length - 1];
+
+  const badPass = await c.post('/api/auth/register', { full_name: 'Reg Student', username: 'regstudent', email: 'reg@school.edu', password: '123', class_id: chosenClass.id });
+  assert.equal(badPass.status, 400);
+
+  const reg = await c.post('/api/auth/register', {
+    full_name: 'Reg Student', username: 'regstudent', email: 'reg@school.edu',
+    password: 'regpass123', class_id: chosenClass.id, role: 'admin',
+  });
+  assert.equal(reg.status, 200);
+  assert.equal(reg.body.user.role, 'student');
+  assert.equal(reg.body.user.class_id, chosenClass.id);
+
+  const me = await c.get('/api/auth/me');
+  assert.equal(me.status, 200);
+  assert.equal(me.body.user.username, 'regstudent');
+
+  const dup = await new Client().post('/api/auth/register', {
+    full_name: 'Dup Student', username: 'regstudent', email: 'other@school.edu', password: 'regpass123', class_id: chosenClass.id,
+  });
+  assert.equal(dup.status, 409);
+});
+
+test('UC-1.1 E3: 5 failed attempts lock the account (even for the right password)', async () => {
+  const c = new Client();
+  for (let i = 0; i < 4; i++) assert.equal((await c.login('regstudent', 'bad')).status, 401);
+  assert.equal((await c.login('regstudent', 'bad')).status, 423);
+  assert.equal((await c.login('regstudent', 'regpass123')).status, 423);
+});
+
+test('UC-1.2: admin manages accounts; duplicates rejected; deactivated users are blocked (E2)', async () => {
+  const admin = await as('admin', 'admin123');
+  const created = await admin.post('/api/admin/users', { full_name: 'Test Student', username: 'tester1', email: 'tester1@demo.school.ph', role: 'student' });
+  assert.equal(created.status, 200); assert.ok(created.body.temp_password);
+  const dup = await admin.post('/api/admin/users', { full_name: 'Other', username: 'TESTER1', email: 'other@demo.school.ph', role: 'student' });
+  assert.equal(dup.status, 409);
+  assert.equal((await admin.post('/api/admin/users', { full_name: '', username: 'x', email: 'bad', role: 'student' })).status, 400);
+  const id = created.body.user.id;
+  assert.equal((await new Client().login('tester1', created.body.temp_password)).status, 200);
+  await admin.post(`/api/admin/users/${id}/status`, { active: false });
+  assert.equal((await new Client().login('tester1', created.body.temp_password)).status, 403);
+  assert.equal((await admin.post(`/api/admin/users/${admin.userId || id}/status`, { active: true })).status, 200);
+});
+
+test('RBAC: each role is limited to its own functions', async () => {
+  const student = await as('student2', 'student123');
+  const teacher = await as('teacher1', 'teacher123');
+  assert.equal((await student.get('/api/admin/users')).status, 403);
+  assert.equal((await student.get('/api/teacher/classes')).status, 403);
+  assert.equal((await teacher.get('/api/admin/users')).status, 403);
+  assert.equal((await teacher.get('/api/student/assessments')).status, 403);
+  assert.equal((await new Client().get('/api/student/assessments')).status, 401);
+});
+
+// ---------------- UC-2.1 take assessment ----------------
+let post, attemptId, items;
+test('UC-2.1: student sees assigned assessments; closed one is refused (E3); answer key is never sent', async () => {
+  const s = await as('student1', 'student123');
+  const list = (await s.get('/api/student/assessments')).body.assessments;
+  assert.equal(list.length, 3);
+  const closed = list.find((a) => !a.is_open);
+  assert.equal((await s.post(`/api/assessments/${closed.id}/start`)).status, 409);
+  post = list.find((a) => a.type === 'posttest');
+  assert.equal(post.attempt, null);
+  const started = await s.post(`/api/assessments/${post.id}/start`);
+  assert.equal(started.status, 200);
+  const raw = JSON.stringify(started.body);
+  assert.ok(!/"correct"\s*:|misconception_code|"solution"\s*:/.test(raw), 'key leaked to the browser');
+  attemptId = started.body.attempt_id; items = started.body.items;
+  assert.equal(items.length, 12);
+});
+
+test('UC-2.1 + SRS Reliability: AI outage never blocks scoring; fallback feedback is shown; retry is idempotent', async () => {
+  const admin = await as('admin', 'admin123');
+  assert.equal((await admin.post('/api/admin/system/ai-mode', { mode: 'outage' })).status, 200);
+  const s = await as('student1', 'student123');
+  const answers = {}; items.forEach((it, i) => { answers[it.id] = it.options[i % 2].id; }); // arbitrary picks
+  const first = await s.post(`/api/attempts/${attemptId}/submit`, { answers });
+  assert.equal(first.status, 200);
+  assert.equal(first.body.attempt.status, 'evaluated');
+  assert.equal(first.body.attempt.total_possible, 12);
+  await sleep(500);
+  const again = await s.post(`/api/attempts/${attemptId}/submit`, { answers: {} }); // E2: client retries
+  assert.equal(again.status, 200);
+  assert.equal(again.body.attempt.percentage, first.body.attempt.percentage, 'retry must not rescore');
+  const result = (await s.get(`/api/student/attempts/${attemptId}`)).body;
+  assert.equal(result.ai.unavailable, true);
+  assert.ok(result.review.every((r) => r.ai_explanation === null), 'no AI text during outage');
+  assert.ok(result.review.filter((r) => !r.is_correct).every((r) => r.hint), 'static hint always present');
+  assert.equal((await s.post(`/api/assessments/${post.id}/start`)).status, 409, 'cannot retake');
+  await admin.post('/api/admin/system/ai-mode', { mode: 'mock' });
+});
+
+test('Students see only their own attempts', async () => {
+  const other = await as('student3', 'student123');
+  assert.equal((await other.get(`/api/student/attempts/${attemptId}`)).status, 404);
+});
+
+// ---------------- UC-2.2 review class results ----------------
+test('UC-2.2: teacher sees own class only; student detail, flags, and AI-vs-rule-based data', async () => {
+  const t = await as('teacher1', 'teacher123');
+  const classes = (await t.get('/api/teacher/classes')).body.classes;
+  assert.equal(classes.length, 1);
+  const cls = classes[0];
+  const pre = cls.assessments.find((a) => a.type === 'pretest');
+  const res = (await t.get(`/api/teacher/classes/${cls.id}/results?assessmentId=${pre.id}`)).body;
+  assert.equal(res.summary.completed, 3);
+  assert.ok(res.least_learned.length >= 0 && res.competencies.length === 4);
+
+  const t2 = await as('teacher2', 'teacher123');
+  assert.equal((await t2.get(`/api/teacher/classes/${cls.id}/results?assessmentId=${pre.id}`)).status, 403, 'other teacher blocked');
+  const clsB = (await t2.get('/api/teacher/classes')).body.classes[0];
+  assert.notEqual(clsB.id, cls.id);
+});
+
+test('Human-in-the-loop: override needs a reason, hides the flag from the student; recommendations need approval', async () => {
+  const t = await as('teacher1', 'teacher123');
+  const cls = (await t.get('/api/teacher/classes')).body.classes[0];
+  const postA = cls.assessments.find((a) => a.type === 'posttest');
+  const s1 = (await t.get(`/api/teacher/classes/${cls.id}/results?assessmentId=${postA.id}`)).body.students.find((x) => x.name === 'Juan Dela Cruz');
+  assert.equal(s1.status, 'completed', 'live submission appears on the teacher dashboard');
+  const d = (await t.get(`/api/teacher/classes/${cls.id}/students/${s1.id}?assessmentId=${postA.id}`)).body;
+
+  const student = await as('student1', 'student123');
+  const before = (await student.get(`/api/student/attempts/${attemptId}`)).body;
+  assert.equal(before.recommendations.length, 0, 'drafts are hidden from the student');
+
+  assert.ok(d.flags.length > 0 && d.recommendations.length > 0, 'precondition: flags + draft recommendations exist');
+  {
+    const f = d.flags[0];
+    assert.equal(f.status, 'advisory');
+    assert.equal((await t.patch(`/api/teacher/flags/${f.id}`, { status: 'overridden', notes: '' })).status, 400);
+    assert.equal((await t.patch(`/api/teacher/flags/${f.id}`, { status: 'overridden', notes: 'Careless slip' })).status, 200);
+    const after = (await student.get(`/api/student/attempts/${attemptId}`)).body;
+    const row = after.review.find((r) => r.stem === f.item.stem);
+    assert.equal(row.ai_explanation, null); assert.equal(row.confirmed_misconception, null);
+  }
+  {
+    const rec = d.recommendations[0];
+    assert.equal((await t.patch(`/api/teacher/recommendations/${rec.id}`, { action: 'edit', text: 'Redo problems 1-3 on graphing.' })).status, 200);
+    const after = (await student.get(`/api/student/attempts/${attemptId}`)).body;
+    assert.ok(after.recommendations.some((r) => r.text === 'Redo problems 1-3 on graphing.'));
+  }
+  // student cannot call teacher review endpoints
+  assert.equal((await student.patch('/api/teacher/flags/x', { status: 'confirmed' })).status, 403);
+});
+
+test('Review decisions and sessions are recorded in the audit log', async () => {
+  const admin = await as('admin', 'admin123');
+  const logs = (await admin.get('/api/admin/audit')).body.logs.map((l) => l.action);
+  for (const a of ['login_success', 'login_failed', 'account_locked', 'user_created', 'attempt_submitted', 'ai_mode_changed', 'logout']) assert.ok(logs.includes(a), a);
+});
+
+test('Student learning profile returns history and competency progress', async () => {
+  const s = await as('student1', 'student123');
+  const prof = await s.get('/api/student/profile');
+  assert.equal(prof.status, 200);
+  assert.ok(Array.isArray(prof.body.history));
+  assert.ok(prof.body.latest);
+  assert.ok(Array.isArray(prof.body.latest.competencies));
+  assert.equal(prof.body.latest.competencies.length, 4);
+});
+
+test('Admin can reset demo data via /api/admin/reset-demo', async () => {
+  const admin = await as('admin', 'admin123');
+  const reset = await admin.post('/api/admin/reset-demo');
+  assert.equal(reset.status, 200);
+  assert.equal(reset.body.ok, true);
+  // Database was reset with fresh IDs, so re-authenticating is expected (per UI design)
+  const newAdmin = await as('admin', 'admin123');
+  const logs = (await newAdmin.get('/api/admin/audit')).body.logs.map((l) => l.action);
+  assert.ok(logs.includes('demo_data_reset'));
+});
+
+// ---------------- Module 3 ----------------
+test('3.2: pre/post comparison uses Hake gain and exports CSV', async () => {
+  const t = await as('teacher1', 'teacher123');
+  const cls = (await t.get('/api/teacher/classes')).body.classes[0];
+  const pre = cls.assessments.find((a) => a.type === 'pretest'), post = cls.assessments.find((a) => a.type === 'posttest');
+  const c = (await t.get(`/api/teacher/classes/${cls.id}/compare?pre=${pre.id}&post=${post.id}`)).body;
+  assert.equal(c.empty, false);
+  assert.ok(c.summary.paired >= 1);
+  const r = c.students[0];
+  assert.equal(r.gain, Math.round(((r.post - r.pre) / (100 - r.pre)) * 1000) / 1000);
+  assert.ok(c.summary.post_avg > c.summary.pre_avg, 'seeded class improves');
+  const csv = await fetch(`${BASE}/api/teacher/classes/${cls.id}/export.csv?pre=${pre.id}&post=${post.id}`, { headers: { Cookie: t.cookie } });
+  assert.match(csv.headers.get('content-type'), /text\/csv/);
+  assert.match(await csv.text(), /Hake gain/);
+});
+
+test('3.1: item bank validation + items are locked once attempts exist', async () => {
+  const t = await as('teacher1', 'teacher123');
+  const { items, assessments, classes } = (await t.get('/api/items')).body;
+  assert.equal(items.length, 28, 'teacher1 sees only their own class items');
+  const comp = (await t.get('/api/competencies')).body.competencies[0];
+  const bad = await t.call('POST', '/api/items', { assessment_id: assessments[0].id, competency_id: comp.id, stem: 'Short', options: [] });
+  assert.equal(bad.status, 400);
+  const good = { assessment_id: assessments[0].id, competency_id: comp.id, stem: 'Where do y = x and y = -x + 4 intersect?', system: ['y = x', 'y = -x + 4'], points: 1,
+    options: [{ text: '(2, 2)', correct: true }, { text: '(4, 0)', code: 'INTERCEPT_AS_SOLUTION' }, { text: '(0, 4)', code: 'INTERCEPT_AS_SOLUTION' }] };
+  assert.equal((await t.call('POST', '/api/items', good)).status, 409, 'assessment already has attempts');
+  const lockedItem = items.find((i) => i.assessment_id === assessments[0].id);
+  assert.equal((await t.call('DELETE', `/api/items/${lockedItem.id}`)).status, 409, 'cannot delete item from locked assessment');
+
+  // Teacher can create a new assessment, add & delete an item, and toggle open/closed
+  const createdAsm = await t.call('POST', '/api/assessments', { title: 'Practice Set 2', type: 'practice', class_id: classes[0].id, is_open: false });
+  assert.equal(createdAsm.status, 200);
+  const asmId = createdAsm.body.assessment.id;
+  const addedItem = await t.call('POST', '/api/items', { ...good, assessment_id: asmId });
+  assert.equal(addedItem.status, 200);
+  assert.equal((await t.call('PATCH', `/api/assessments/${asmId}/status`, { is_open: true })).body.assessment.is_open, true);
+  assert.equal((await t.call('DELETE', `/api/items/${addedItem.body.item.id}`)).status, 200);
+});

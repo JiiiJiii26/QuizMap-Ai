@@ -1,0 +1,580 @@
+import React, { useState, useEffect } from 'react';
+import { useAuth } from '../context/AuthContext';
+import { get, post, when } from '../api';
+import { MathText, SystemDisplay } from '../components/MathDisplay';
+import { CompetencyBar } from '../components/CompetencyBar';
+import { Modal } from '../components/Modal';
+
+export function StudentView() {
+  const { user } = useAuth();
+  const [assessments, setAssessments] = useState([]);
+  const [profile, setProfile] = useState(null);
+  const [loading, setLoading] = useState(true);
+
+  // Active view: 'list' | 'taking' | 'result'
+  const [view, setView] = useState('list');
+  const [activeAttemptId, setActiveAttemptId] = useState(null);
+  const [activeAssessmentId, setActiveAssessmentId] = useState(null);
+
+  const loadData = async () => {
+    setLoading(true);
+    try {
+      const [assRes, profRes] = await Promise.all([
+        get('/api/student/assessments'),
+        get('/api/student/profile'),
+      ]);
+      setAssessments(assRes.assessments || []);
+      setProfile(profRes || null);
+    } catch (err) {
+      console.error(err);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (view === 'list') {
+      loadData();
+    }
+  }, [view]);
+
+  if (view === 'taking') {
+    return (
+      <AssessmentPlayer
+        assessmentId={activeAssessmentId}
+        onFinished={(attemptId) => {
+          setActiveAttemptId(attemptId);
+          setView('result');
+        }}
+        onCancel={() => setView('list')}
+      />
+    );
+  }
+
+  if (view === 'result') {
+    return (
+      <AssessmentResult
+        attemptId={activeAttemptId}
+        onBack={() => setView('list')}
+      />
+    );
+  }
+
+  return (
+    <div className="stack">
+      <div className="page-head">
+        <div>
+          <h1>Hi, {user.full_name.split(' ')[0]}</h1>
+          <div className="muted">Your assigned assessments and learning profile.</div>
+        </div>
+      </div>
+
+      {loading ? (
+        <div className="empty">
+          <span className="spinner" />
+        </div>
+      ) : (
+        <div className="grid g2" style={{ gridTemplateColumns: '1.3fr 1fr', alignItems: 'start' }}>
+          <section className="stack">
+            <h2>Assessments</h2>
+            {assessments.length === 0 ? (
+              <div className="card empty">No assessments have been assigned to your class yet.</div>
+            ) : (
+              assessments.map((a) => {
+                const at = a.attempt;
+                let statusBadge, actionBtn;
+
+                if (at && at.status === 'evaluated') {
+                  statusBadge = <span className="chip ok">Completed - {Math.round(at.percentage)}%</span>;
+                  actionBtn = (
+                    <button
+                      className="btn"
+                      onClick={() => {
+                        setActiveAttemptId(at.id);
+                        setView('result');
+                      }}
+                    >
+                      View results
+                    </button>
+                  );
+                } else if (!a.is_open) {
+                  statusBadge = <span className="chip gray">Closed</span>;
+                  actionBtn = <button className="btn" disabled>Not available</button>;
+                } else if (at) {
+                  statusBadge = <span className="chip warn">In progress</span>;
+                  actionBtn = (
+                    <button
+                      className="btn primary"
+                      onClick={() => {
+                        setActiveAssessmentId(a.id);
+                        setView('taking');
+                      }}
+                    >
+                      Continue
+                    </button>
+                  );
+                } else {
+                  statusBadge = <span className="chip">Ready</span>;
+                  actionBtn = (
+                    <button
+                      className="btn primary"
+                      onClick={() => {
+                        setActiveAssessmentId(a.id);
+                        setView('taking');
+                      }}
+                    >
+                      Start
+                    </button>
+                  );
+                }
+
+                const kind = { pretest: 'Diagnostic', posttest: 'Follow-up', practice: 'Practice' }[a.type] || a.type;
+
+                return (
+                  <div key={a.id} className="card row">
+                    <div className="grow">
+                      <div className="row" style={{ marginBottom: 4 }}>
+                        <h3>{a.title}</h3>
+                        {statusBadge}
+                      </div>
+                      <div className="muted small">
+                        {kind} • {a.item_count} items • {a.description}
+                      </div>
+                    </div>
+                    {actionBtn}
+                  </div>
+                );
+              })
+            )}
+          </section>
+
+          <section className="stack">
+            <h2>My learning profile</h2>
+            <div className="card">
+              {profile && profile.latest ? (
+                <>
+                  <div className="muted small" style={{ marginBottom: 10 }}>
+                    Latest: {profile.latest.title}
+                  </div>
+                  {profile.latest.competencies.map((c) => (
+                    <CompetencyBar key={c.id} competency={c} />
+                  ))}
+                </>
+              ) : (
+                <div className="muted">Complete an assessment to see your skills here.</div>
+              )}
+            </div>
+
+            <div className="card">
+              <h3 style={{ marginBottom: 8 }}>Practice approved by your teacher</h3>
+              {profile && profile.recommendations && profile.recommendations.length > 0 ? (
+                profile.recommendations.map((r, i) => (
+                  <div key={i} style={{ padding: '8px 0', borderTop: '1px solid var(--line)' }}>
+                    <span className="chip">{r.competency}</span>
+                    <div style={{ marginTop: 4 }}>{r.text}</div>
+                  </div>
+                ))
+              ) : (
+                <div className="muted small">
+                  Nothing yet. Your teacher reviews recommendations before they appear here.
+                </div>
+              )}
+            </div>
+          </section>
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ---------------- Assessment Player Component ----------------
+function AssessmentPlayer({ assessmentId, onFinished, onCancel }) {
+  const [data, setData] = useState(null);
+  const [answers, setAnswers] = useState({});
+  const [idx, setIdx] = useState(0);
+  const [loading, setLoading] = useState(true);
+  const [submitting, setSubmitting] = useState(false);
+  const [elapsed, setElapsed] = useState(0);
+  const [showWarning, setShowWarning] = useState(false);
+  const [errorBanner, setErrorBanner] = useState('');
+
+  useEffect(() => {
+    async function start() {
+      try {
+        const res = await post(`/api/assessments/${assessmentId}/start`);
+        setData(res);
+        const draft = localStorage.getItem(`qm_draft_${res.attempt_id}`);
+        if (draft) {
+          try {
+            setAnswers(JSON.parse(draft));
+          } catch {
+            // ignore corrupt draft
+          }
+        }
+      } catch (err) {
+        setErrorBanner(err.message);
+      } finally {
+        setLoading(false);
+      }
+    }
+    start();
+  }, [assessmentId]);
+
+  useEffect(() => {
+    if (!data) return;
+    const interval = setInterval(() => {
+      const startMs = Date.parse(data.started_at);
+      const secs = Math.max(0, Math.floor((Date.now() - startMs) / 1000));
+      setElapsed(secs);
+    }, 1000);
+    return () => clearInterval(interval);
+  }, [data]);
+
+  const saveAnswers = (next) => {
+    setAnswers(next);
+    if (data) {
+      try {
+        localStorage.setItem(`qm_draft_${data.attempt_id}`, JSON.stringify(next));
+      } catch {
+        // ignore storage quota
+      }
+    }
+  };
+
+  const handleSelectOption = (itemId, optionId) => {
+    const next = { ...answers, [itemId]: optionId };
+    saveAnswers(next);
+    setErrorBanner('');
+  };
+
+  const executeSubmit = async () => {
+    setSubmitting(true);
+    try {
+      await post(`/api/attempts/${data.attempt_id}/submit`, { answers });
+      try {
+        localStorage.removeItem(`qm_draft_${data.attempt_id}`);
+      } catch {
+        // ignore
+      }
+      onFinished(data.attempt_id);
+    } catch (err) {
+      setErrorBanner(
+        err.network
+          ? 'Connection lost. Your answers are saved on this device. Press Submit to retry.'
+          : err.message
+      );
+      setSubmitting(false);
+    }
+  };
+
+  const handleSubmitClick = () => {
+    if (!data) return;
+    const answeredCount = Object.keys(answers).length;
+    const total = data.items.length;
+    if (answeredCount < total) {
+      setShowWarning(true);
+    } else {
+      executeSubmit();
+    }
+  };
+
+  if (loading) {
+    return (
+      <div className="empty">
+        <span className="spinner" />
+      </div>
+    );
+  }
+
+  if (errorBanner && !data) {
+    return (
+      <div className="card player stack">
+        <div className="banner bad">{errorBanner}</div>
+        <button className="btn" onClick={onCancel}>
+          Back to Assessments
+        </button>
+      </div>
+    );
+  }
+
+  const items = data.items;
+  const currentItem = items[idx];
+  const answeredCount = items.filter((i) => answers[i.id]).length;
+  const mins = String(Math.floor(elapsed / 60)).padStart(2, '0');
+  const secs = String(elapsed % 60).padStart(2, '0');
+
+  return (
+    <div className="player stack">
+      <div className="row" style={{ justifyContent: 'space-between' }}>
+        <div className="grow">
+          <h2>{data.assessment.title}</h2>
+          <div className="muted small">{data.assessment.instructions}</div>
+        </div>
+        <div className="card" style={{ padding: '8px 14px' }}>
+          <span className="muted small">Time </span>
+          <span className="timer">
+            {mins}:{secs}
+          </span>
+        </div>
+      </div>
+
+      <div>
+        <div className="row small muted" style={{ justifyContent: 'space-between', marginBottom: 6 }}>
+          <span>
+            {answeredCount} of {items.length} answered
+          </span>
+          <span>
+            Item {idx + 1} of {items.length}
+          </span>
+        </div>
+        <div className="meter" role="progressbar">
+          <i style={{ width: `${(answeredCount / items.length) * 100}%` }} />
+        </div>
+        <div className="pbar" style={{ marginTop: 12 }}>
+          {items.map((it, i) => (
+            <button
+              key={it.id}
+              type="button"
+              className={`${i === idx ? 'cur' : answers[it.id] ? 'done' : ''}`}
+              onClick={() => setIdx(i)}
+            >
+              {i + 1}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {errorBanner && <div className="banner bad">{errorBanner}</div>}
+
+      <div className="card">
+        <div className="muted small">Question {idx + 1}</div>
+        <h3 style={{ fontSize: '1.12rem', margin: '4px 0 6px' }}>{currentItem.stem}</h3>
+        <SystemDisplay lines={currentItem.system} />
+
+        <div role="radiogroup" aria-label="Answer choices" style={{ marginTop: 14 }}>
+          {currentItem.options.map((opt, k) => {
+            const isSelected = answers[currentItem.id] === opt.id;
+            return (
+              <button
+                key={opt.id}
+                type="button"
+                className={`opt ${isSelected ? 'sel' : ''}`}
+                onClick={() => handleSelectOption(currentItem.id, opt.id)}
+              >
+                <span className="k">{'ABCDE'[k]}</span>
+                <MathText>{opt.text}</MathText>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      <div className="row" style={{ justifyContent: 'space-between' }}>
+        <button
+          className="btn"
+          disabled={idx === 0}
+          onClick={() => setIdx(Math.max(0, idx - 1))}
+        >
+          Back
+        </button>
+
+        <div className="row">
+          {idx < items.length - 1 && (
+            <button
+              className="btn primary"
+              onClick={() => setIdx(Math.min(items.length - 1, idx + 1))}
+            >
+              Next
+            </button>
+          )}
+
+          <button
+            className={`btn ${idx === items.length - 1 ? 'primary' : ''}`}
+            disabled={submitting}
+            onClick={handleSubmitClick}
+          >
+            {submitting ? <span className="spinner" /> : 'Submit'}
+          </button>
+        </div>
+      </div>
+
+      <Modal
+        isOpen={showWarning}
+        onClose={() => setShowWarning(false)}
+        title="Submit with unanswered items?"
+      >
+        <p>
+          You have <b>{items.length - answeredCount}</b> unanswered item(s).
+          Unanswered items count as zero.
+        </p>
+        <div className="row" style={{ justifyContent: 'flex-end', marginTop: 16 }}>
+          <button className="btn" onClick={() => setShowWarning(false)}>
+            Go back
+          </button>
+          <button
+            className="btn primary"
+            onClick={() => {
+              setShowWarning(false);
+              executeSubmit();
+            }}
+          >
+            Submit anyway
+          </button>
+        </div>
+      </Modal>
+    </div>
+  );
+}
+
+// ---------------- Assessment Result Component ----------------
+function AssessmentResult({ attemptId, onBack }) {
+  const [data, setData] = useState(null);
+  const [loading, setLoading] = useState(true);
+
+  useEffect(() => {
+    let timer;
+    let tries = 0;
+
+    async function fetchResult() {
+      try {
+        const res = await get(`/api/student/attempts/${attemptId}`);
+        setData(res);
+        if (res.ai && res.ai.pending && ++tries < 8) {
+          timer = setTimeout(fetchResult, 1500);
+        }
+      } catch (err) {
+        console.error(err);
+      } finally {
+        setLoading(false);
+      }
+    }
+
+    fetchResult();
+    return () => clearTimeout(timer);
+  }, [attemptId]);
+
+  if (loading || !data) {
+    return (
+      <div className="empty">
+        <span className="spinner" />
+      </div>
+    );
+  }
+
+  const { attempt, assessment, competencies, review, recommendations, pending_recommendations, ai } = data;
+
+  return (
+    <div className="stack" style={{ maxWidth: 860, margin: '0 auto' }}>
+      <button className="btn sm" onClick={onBack} style={{ width: 'fit-content' }}>
+        ← Back to Assessments
+      </button>
+
+      <div className="card row" style={{ gap: 24 }}>
+        <div className="ring" style={{ '--p': attempt.percentage }}>
+          <b>{Math.round(attempt.percentage)}%</b>
+        </div>
+        <div className="grow">
+          <h1>{assessment.title}</h1>
+          <div className="muted">
+            Score: <b>{attempt.raw_score} / {attempt.total_possible}</b> • submitted {when(attempt.submitted_at)}
+          </div>
+          <div className="small muted" style={{ marginTop: 6 }}>
+            Scores are computed from the answer key. Diagnostic feedback is advisory until your teacher reviews it.
+          </div>
+        </div>
+      </div>
+
+      {ai && ai.pending && (
+        <div className="banner ai" role="status">
+          <span className="spinner" /> Generating advisory AI explanations... your score is already final.
+        </div>
+      )}
+
+      {ai && ai.unavailable && (
+        <div className="banner warn" role="status">
+          {ai.notice}
+        </div>
+      )}
+
+      <div className="card">
+        <h2 style={{ marginBottom: 14 }}>Skills Breakdown</h2>
+        {competencies.map((c) => (
+          <CompetencyBar key={c.id} competency={c} />
+        ))}
+      </div>
+
+      <div className="card">
+        <h2 style={{ marginBottom: 8 }}>Recommended Practice</h2>
+        {recommendations.length > 0 ? (
+          recommendations.map((rec) => (
+            <div key={rec.id} style={{ padding: '8px 0', borderTop: '1px solid var(--line)' }}>
+              <span className="chip">{rec.competency}</span>{' '}
+              <span className="chip ok">Approved by your teacher</span>
+              <div style={{ marginTop: 4 }}>{rec.text}</div>
+            </div>
+          ))
+        ) : pending_recommendations > 0 ? (
+          <div className="banner info">
+            Your teacher is reviewing your practice recommendations. They will appear here once approved.
+          </div>
+        ) : (
+          <div className="muted">Great work! All competencies mastered; no extra practice assigned.</div>
+        )}
+      </div>
+
+      <div className="card">
+        <h2 style={{ marginBottom: 12 }}>Review Answers</h2>
+        <div className="stack">
+          {review.map((item) => (
+            <details
+              key={item.item_id}
+              className={`review-item ${item.is_correct ? 'right' : 'wrong'}`}
+              open={!item.is_correct}
+            >
+              <summary>
+                <b>Question {item.position}</b>{' '}
+                <span className={`chip ${item.is_correct ? 'ok' : 'bad'}`}>
+                  {item.is_correct ? 'Correct' : item.chosen ? 'Incorrect' : 'Not answered'}
+                </span>
+              </summary>
+              <div style={{ marginTop: 8 }}>
+                <div>{item.stem}</div>
+                <SystemDisplay lines={item.system} />
+              </div>
+              <div className="small" style={{ marginTop: 8 }}>
+                Your answer: <MathText className="bold">{item.chosen || 'none'}</MathText>
+                {!item.is_correct && (
+                  <>
+                    {' '}• Correct answer:{' '}
+                    <MathText className="bold">{item.correct_answer}</MathText>
+                  </>
+                )}
+              </div>
+
+              {item.hint && (
+                <div className="hintbox">
+                  <b>Checking Tip:</b> {item.hint}
+                </div>
+              )}
+
+              {item.ai_explanation && (
+                <div className="aibox">
+                  <span className="chip ai">AI-generated</span> {item.ai_explanation}
+                  <div className="small muted" style={{ marginTop: 4 }}>
+                    Advisory explanation • Not yet verified by your teacher.
+                  </div>
+                </div>
+              )}
+
+              {item.confirmed_misconception && (
+                <div className="banner info" style={{ marginTop: 10 }}>
+                  Your teacher confirmed this error pattern: <b>{item.confirmed_misconception}</b>
+                </div>
+              )}
+            </details>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}

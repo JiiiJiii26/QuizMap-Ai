@@ -1,0 +1,231 @@
+// Data persistence layer.
+// Uses Supabase PostgreSQL (via REST API) when SUPABASE_URL + SUPABASE_SERVICE_ROLE_KEY are set
+// and DB_FILE is not explicitly overriding storage (e.g. during isolated tests).
+// Falls back to local JSON flat-file storage (data/db.json) otherwise.
+const fs = require('fs');
+const path = require('path');
+const crypto = require('crypto');
+const config = require('./config');
+
+const TABLES = [
+  'users', 'classes', 'class_enrollments', 'competencies', 'taxonomy',
+  'assessments', 'assessment_items', 'student_attempts', 'student_responses',
+  'misconception_flags', 'teacher_reviews', 'recommendations', 'audit_logs',
+];
+
+const NUMERIC_FIELDS = {
+  competencies: ['mastery_threshold'],
+  student_attempts: ['raw_score', 'percentage'],
+  student_responses: ['points_awarded'],
+};
+
+let data = emptyData();
+let batching = false;
+let pendingReset = false;
+let writeQueue = Promise.resolve();
+
+const useSupabase = () => !process.env.DB_FILE && Boolean(config.supabase.url && config.supabase.serviceKey);
+
+function emptyData() {
+  const d = { settings: { aiMode: 'mock' } };
+  TABLES.forEach((t) => (d[t] = []));
+  return d;
+}
+
+function coerceRow(table, row) {
+  const fields = NUMERIC_FIELDS[table];
+  if (!fields) return row;
+  const copy = { ...row };
+  for (const f of fields) {
+    if (copy[f] !== null && copy[f] !== undefined) copy[f] = Number(copy[f]);
+  }
+  return copy;
+}
+
+async function sbFetch(method, relPath, { body, prefer } = {}) {
+  const headers = {
+    apikey: config.supabase.serviceKey,
+    'Content-Type': 'application/json',
+  };
+  if (!config.supabase.serviceKey.startsWith('sb_')) {
+    headers.Authorization = `Bearer ${config.supabase.serviceKey}`;
+  }
+  if (prefer) headers.Prefer = prefer;
+  const res = await fetch(`${config.supabase.url}/rest/v1/${relPath}`, {
+    method,
+    headers,
+    body: body !== undefined ? JSON.stringify(body) : undefined,
+  });
+  if (!res.ok) {
+    const errText = await res.text();
+    throw new Error(`Supabase ${method} ${relPath} failed (${res.status}): ${errText}`);
+  }
+  if (res.status === 204 || prefer?.includes('return=minimal')) return null;
+  const txt = await res.text();
+  return txt ? JSON.parse(txt) : null;
+}
+
+function enqueue(fn) {
+  writeQueue = writeQueue.then(fn).catch((err) => {
+    console.error('[supabase sync error]', err.message);
+  });
+  return writeQueue;
+}
+
+async function loadFromSupabase() {
+  const next = emptyData();
+  const [tableResults, settingsRows] = await Promise.all([
+    Promise.all(TABLES.map((t) => sbFetch('GET', `${t}?select=*&limit=10000`))),
+    sbFetch('GET', 'app_settings?select=*'),
+  ]);
+  TABLES.forEach((t, idx) => {
+    next[t] = (tableResults[idx] || []).map((r) => coerceRow(t, r));
+  });
+  const aiRow = (settingsRows || []).find((r) => r.key === 'aiMode');
+  if (aiRow) next.settings.aiMode = aiRow.value;
+  data = next;
+  return data.users.length > 0;
+}
+
+async function syncAllToSupabase(clearFirst) {
+  if (clearFirst) {
+    for (const t of [...TABLES].reverse()) {
+      await sbFetch('DELETE', `${t}?id=not.is.null`, { prefer: 'return=minimal' });
+    }
+  }
+  for (const t of TABLES) {
+    if (data[t].length > 0) {
+      await sbFetch('POST', t, {
+        body: data[t],
+        prefer: 'resolution=merge-duplicates,return=minimal',
+      });
+    }
+  }
+  await sbFetch('POST', 'app_settings?on_conflict=key', {
+    body: { key: 'aiMode', value: data.settings.aiMode },
+    prefer: 'resolution=merge-duplicates,return=minimal',
+  });
+}
+
+async function load() {
+  if (useSupabase()) {
+    return loadFromSupabase();
+  }
+  try {
+    data = Object.assign(emptyData(), JSON.parse(fs.readFileSync(config.dbFile, 'utf8')));
+    return data.users.length > 0;
+  } catch {
+    return false;
+  }
+}
+
+function saveFile() {
+  fs.mkdirSync(path.dirname(config.dbFile), { recursive: true });
+  const tmp = config.dbFile + '.tmp';
+  fs.writeFileSync(tmp, JSON.stringify(data));
+  fs.renameSync(tmp, config.dbFile);
+}
+
+function save() {
+  if (batching) return;
+  if (useSupabase()) {
+    enqueue(() =>
+      sbFetch('POST', 'app_settings?on_conflict=key', {
+        body: { key: 'aiMode', value: data.settings.aiMode },
+        prefer: 'resolution=merge-duplicates,return=minimal',
+      })
+    );
+    return;
+  }
+  saveFile();
+}
+
+function reset() {
+  data = emptyData();
+  pendingReset = true;
+}
+
+async function flush() {
+  await writeQueue;
+}
+
+/** Run fn with writes deferred, then save once (used by the seeder). */
+async function batch(fn) {
+  batching = true;
+  try {
+    await fn();
+  } finally {
+    batching = false;
+    const clearFirst = pendingReset;
+    pendingReset = false;
+    if (useSupabase()) {
+      await enqueue(() => syncAllToSupabase(clearFirst));
+    } else {
+      saveFile();
+    }
+  }
+}
+
+function repo(name) {
+  return {
+    all: () => data[name],
+    get: (id) => data[name].find((r) => r.id === id),
+    find: (pred) => data[name].find(pred),
+    filter: (pred) => data[name].filter(pred),
+    insert(row) {
+      const rec = { id: crypto.randomUUID(), ...row };
+      data[name].push(rec);
+      if (!batching) {
+        if (useSupabase()) {
+          enqueue(() => sbFetch('POST', name, { body: rec, prefer: 'return=minimal' }));
+        } else {
+          saveFile();
+        }
+      }
+      return rec;
+    },
+    update(id, patch) {
+      const rec = data[name].find((r) => r.id === id);
+      Object.assign(rec, patch);
+      if (!batching) {
+        if (useSupabase()) {
+          enqueue(() =>
+            sbFetch('PATCH', `${name}?id=eq.${encodeURIComponent(id)}`, {
+              body: patch,
+              prefer: 'return=minimal',
+            })
+          );
+        } else {
+          saveFile();
+        }
+      }
+      return rec;
+    },
+    remove(id) {
+      const i = data[name].findIndex((r) => r.id === id);
+      if (i >= 0) data[name].splice(i, 1);
+      if (!batching) {
+        if (useSupabase()) {
+          enqueue(() =>
+            sbFetch('DELETE', `${name}?id=eq.${encodeURIComponent(id)}`, {
+              prefer: 'return=minimal',
+            })
+          );
+        } else {
+          saveFile();
+        }
+      }
+    },
+  };
+}
+
+const settings = () => data.settings;
+
+module.exports = {
+  load, save, reset, batch, flush, settings, repo, useSupabase,
+  users: repo('users'), classes: repo('classes'), enrollments: repo('class_enrollments'),
+  competencies: repo('competencies'), taxonomy: repo('taxonomy'), assessments: repo('assessments'),
+  items: repo('assessment_items'), attempts: repo('student_attempts'), responses: repo('student_responses'),
+  flags: repo('misconception_flags'), reviews: repo('teacher_reviews'),
+  recommendations: repo('recommendations'), audit: repo('audit_logs'),
+};
