@@ -109,8 +109,15 @@ async function handleApi(req, res, url) {
       throw new HttpError(415, 'Content-Type must be application/json.');
     ctx.body = await readBody(req);
   }
+  await db.syncIfStale();
   let out;
-  for (const fn of r.fns) out = await fn(ctx);
+  try {
+    for (const fn of r.fns) out = await fn(ctx);
+  } finally {
+    if (db.useSupabase() && ['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method)) {
+      await db.flush();
+    }
+  }
   const extra = {
     ...corsHeaders(req),
     ...(ctx.setCookie.length ? { 'Set-Cookie': ctx.setCookie } : {}),

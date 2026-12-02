@@ -23,6 +23,8 @@ let data = emptyData();
 let batching = false;
 let pendingReset = false;
 let writeQueue = Promise.resolve();
+let lastSyncAt = 0;
+let syncPromise = null;
 
 const useSupabase = () => !process.env.DB_FILE && Boolean(config.supabase.url && config.supabase.serviceKey);
 
@@ -84,7 +86,21 @@ async function loadFromSupabase() {
   const aiRow = (settingsRows || []).find((r) => r.key === 'aiMode');
   if (aiRow) next.settings.aiMode = aiRow.value;
   data = next;
+  lastSyncAt = Date.now();
   return data.users.length > 0;
+}
+
+/** Reload from Supabase when cache is older than maxAgeMs so multiple servers stay in sync. */
+async function syncIfStale(maxAgeMs = 2000) {
+  if (!useSupabase() || batching) return;
+  if (Date.now() - lastSyncAt < maxAgeMs) return;
+  if (syncPromise) return syncPromise;
+  syncPromise = enqueue(async () => {
+    await loadFromSupabase();
+  }).finally(() => {
+    syncPromise = null;
+  });
+  return syncPromise;
 }
 
 async function syncAllToSupabase(clearFirst) {
@@ -105,6 +121,7 @@ async function syncAllToSupabase(clearFirst) {
     body: { key: 'aiMode', value: data.settings.aiMode },
     prefer: 'resolution=merge-duplicates,return=minimal',
   });
+  lastSyncAt = Date.now();
 }
 
 async function load() {
@@ -222,7 +239,7 @@ function repo(name) {
 const settings = () => data.settings;
 
 module.exports = {
-  load, save, reset, batch, flush, settings, repo, useSupabase,
+  load, save, reset, batch, flush, syncIfStale, settings, repo, useSupabase,
   users: repo('users'), classes: repo('classes'), enrollments: repo('class_enrollments'),
   competencies: repo('competencies'), taxonomy: repo('taxonomy'), assessments: repo('assessments'),
   items: repo('assessment_items'), attempts: repo('student_attempts'), responses: repo('student_responses'),
