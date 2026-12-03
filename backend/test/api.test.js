@@ -299,6 +299,11 @@ test('3.1: item bank validation + items are locked once attempts exist', async (
   const lockedItem = items.find((i) => i.assessment_id === assessments[0].id);
   assert.equal((await t.call('DELETE', `/api/items/${lockedItem.id}`)).status, 409, 'cannot delete item from locked assessment');
 
+  const emptyAsm = await t.call('POST', '/api/assessments', { title: 'Empty Practice Set', type: 'practice', class_id: classes[0].id });
+  assert.equal(emptyAsm.status, 200);
+  const student = await as('student1', 'student123');
+  assert.equal((await student.post(`/api/assessments/${emptyAsm.body.assessment.id}/start`)).status, 409, 'cannot start an assessment with no items');
+
   // Teacher can create a new assessment, add & delete an item, and toggle open/closed
   const createdAsm = await t.call('POST', '/api/assessments', { title: 'Practice Set 2', type: 'practice', class_id: classes[0].id, is_open: false });
   assert.equal(createdAsm.status, 200);

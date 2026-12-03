@@ -4,6 +4,7 @@
   "description": "QuizMap AI - runnable demo following the SRS/SDD (zero dependencies, Node 18+)",
   "private": true,
   "scripts": {
+    "dev": "node server.js",
     "start": "node server.js",
     "seed": "node src/seed.js",
     "test": "node --test"

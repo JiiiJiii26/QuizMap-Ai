@@ -34,6 +34,8 @@ function start(student, assessmentId) {
   if (!a || a.class_id !== classOf(student.id) || !a.is_published)
     throw new HttpError(404, 'This assessment is closed or not assigned to you.'); // UC-2.1 E3
   if (!a.is_open) throw new HttpError(409, 'This assessment is closed or not assigned to you.');
+  const items = itemsOf(a.id);
+  if (!items.length) throw new HttpError(409, 'This assessment does not have any questions yet.');
   let attempt = db.attempts.find((t) => t.assessment_id === a.id && t.student_id === student.id);
   if (attempt && attempt.status !== 'in_progress') throw new HttpError(409, 'You have already submitted this assessment.');
   if (!attempt) {
@@ -46,7 +48,7 @@ function start(student, assessmentId) {
   return {
     attempt_id: attempt.id, started_at: attempt.started_at,
     assessment: { id: a.id, title: a.title, type: a.type, instructions: a.instructions },
-    items: itemsOf(a.id).map((i) => ({
+    items: items.map((i) => ({
       id: i.id, position: i.position, stem: i.stem, system: i.system,
       options: i.options.map((o) => ({ id: o.id, text: o.text })),
     })),

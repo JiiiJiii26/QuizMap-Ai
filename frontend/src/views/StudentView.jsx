@@ -97,6 +97,9 @@ export function StudentView() {
                       View results
                     </button>
                   );
+                  } else if (a.item_count === 0) {
+                    statusBadge = <span className="chip gray">No questions</span>;
+                    actionBtn = <button className="btn" disabled>Not available</button>;
                 } else if (!a.is_open) {
                   statusBadge = <span className="chip gray">Closed</span>;
                   actionBtn = <button className="btn" disabled>Not available</button>;
@@ -297,8 +300,21 @@ function AssessmentPlayer({ assessmentId, onFinished, onCancel }) {
     );
   }
 
-  const items = data.items;
+  const items = Array.isArray(data.items) ? data.items : [];
   const currentItem = items[idx];
+  if (!currentItem) {
+    const message = items.length
+      ? 'This question is unavailable. Return to the assessment list and try again.'
+      : 'This assessment does not have any questions yet. Please ask your teacher.';
+    return (
+      <div className="card player stack">
+        <div className="banner bad">{message}</div>
+        <button className="btn" onClick={onCancel}>
+          Back to Assessments
+        </button>
+      </div>
+    );
+  }
   const answeredCount = items.filter((i) => answers[i.id]).length;
   const mins = String(Math.floor(elapsed / 60)).padStart(2, '0');
   const secs = String(elapsed % 60).padStart(2, '0');
