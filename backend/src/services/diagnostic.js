@@ -8,7 +8,7 @@ function diagnose(items, responses) {
   const byId = new Map(items.map((i) => [i.id, i]));
   const hits = [];
   for (const r of responses) {
-    if (r.is_correct || !r.selected_option_id) continue;
+    if (r.is_correct || !r.selected_option_id || r.selected_option_id.startsWith('__fib__:')) continue;
     const opt = byId.get(r.item_id).options.find((o) => o.id === r.selected_option_id);
     if (opt && opt.misconception_code) hits.push({ item_id: r.item_id, category: opt.misconception_code });
   }

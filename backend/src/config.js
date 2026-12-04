@@ -31,7 +31,7 @@ module.exports = {
   // SRS UC-1.1 E3: lockout limit ("to be finalized") - we picked 5 failures / 60 s
   maxFailedAttempts: 5,
   lockMs: 60_000,
-  loginRequestsPerMinutePerIp: 30,
+  loginRequestsPerMinutePerIp: Number(process.env.LOGIN_RATE_LIMIT) || 30,
 
   // SDD 3.2 competencies.mastery_threshold default
   masteryThreshold: 0.75,

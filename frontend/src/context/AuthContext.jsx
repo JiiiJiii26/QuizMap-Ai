@@ -45,6 +45,22 @@ export function AuthProvider({ children }) {
     checkAuth();
   }, []);
 
+  useEffect(() => {
+    const syncSession = async () => {
+      try {
+        const res = await get('/api/auth/me');
+        setUser((prev) => {
+          if (prev?.id === res.user?.id && prev?.role === res.user?.role) return prev;
+          return res.user;
+        });
+      } catch {
+        setUser((prev) => (prev ? null : prev));
+      }
+    };
+    window.addEventListener('focus', syncSession);
+    return () => window.removeEventListener('focus', syncSession);
+  }, []);
+
   const login = async (username, password) => {
     const res = await post('/api/auth/login', { username, password });
     setUser(res.user);
@@ -67,6 +83,16 @@ export function AuthProvider({ children }) {
     }
   };
 
+  const refreshUser = async () => {
+    try {
+      const res = await get('/api/auth/me');
+      setUser(res.user);
+      return res.user;
+    } catch {
+      return null;
+    }
+  };
+
   return (
     <AuthContext.Provider
       value={{
@@ -77,6 +103,7 @@ export function AuthProvider({ children }) {
         login,
         register,
         logout,
+        refreshUser,
         showToast,
         refreshReference: loadReference,
       }}

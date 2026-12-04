@@ -11,11 +11,13 @@ export function AdminView({ activeSubTab = 'users' }) {
   const [classes, setClasses] = useState([]);
   const [searchQuery, setSearchQuery] = useState('');
   const [roleFilter, setRoleFilter] = useState('');
+  const [statusFilter, setStatusFilter] = useState('');
   const [usersLoading, setUsersLoading] = useState(false);
 
   // User form modal
   const [editingUser, setEditingUser] = useState(null);
   const [isUserModalOpen, setIsUserModalOpen] = useState(false);
+  const [isClassModalOpen, setIsClassModalOpen] = useState(false);
   const [tempPasswordReveal, setTempPasswordReveal] = useState(null);
 
   // Audit state
@@ -122,11 +124,13 @@ export function AdminView({ activeSubTab = 'users' }) {
 
   const filteredUsers = users.filter((u) => {
     const matchesRole = !roleFilter || u.role === roleFilter;
+    const userStatus = !u.is_active ? 'deactivated' : u.locked ? 'locked' : 'active';
+    const matchesStatus = !statusFilter || userStatus === statusFilter;
     const term = searchQuery.toLowerCase();
     const matchesSearch =
       !searchQuery ||
       `${u.full_name} ${u.username} ${u.email}`.toLowerCase().includes(term);
-    return matchesRole && matchesSearch;
+    return matchesRole && matchesStatus && matchesSearch;
   });
 
   return (
@@ -164,6 +168,25 @@ export function AdminView({ activeSubTab = 'users' }) {
                 <option value="admin">Admins</option>
               </select>
             </div>
+            <div>
+              <label htmlFor="user-status">Status</label>
+              <select
+                id="user-status"
+                value={statusFilter}
+                onChange={(e) => setStatusFilter(e.target.value)}
+              >
+                <option value="">All Statuses</option>
+                <option value="active">Active</option>
+                <option value="locked">Locked</option>
+                <option value="deactivated">Deactivated</option>
+              </select>
+            </div>
+            <button
+              className="btn"
+              onClick={() => setIsClassModalOpen(true)}
+            >
+              New Class Section
+            </button>
             <button
               className="btn primary"
               onClick={() => {
@@ -271,9 +294,17 @@ export function AdminView({ activeSubTab = 'users' }) {
               <span className="spinner" />
             </div>
           ) : (
-            <div className="card" style={{ overflowX: 'auto', padding: '8px 14px' }}>
+            <div
+              className="card"
+              style={{
+                overflowX: 'auto',
+                overflowY: 'auto',
+                maxHeight: 520,
+                padding: '0 14px 12px',
+              }}
+            >
               <table>
-                <thead>
+                <thead style={{ position: 'sticky', top: 0, background: 'var(--card)', zIndex: 1 }}>
                   <tr>
                     <th>Timestamp</th>
                     <th>Action</th>
@@ -288,7 +319,7 @@ export function AdminView({ activeSubTab = 'users' }) {
                     const isReview = /review|override|confirm/.test(l.action);
                     return (
                       <tr key={l.id || idx}>
-                        <td className="small">{when(l.created_at)}</td>
+                        <td className="small" style={{ whiteSpace: 'nowrap' }}>{when(l.created_at)}</td>
                         <td>
                           <span className={`chip ${isFailure ? 'bad' : isReview ? 'warn' : ''}`}>
                             {l.action}
@@ -296,14 +327,13 @@ export function AdminView({ activeSubTab = 'users' }) {
                         </td>
                         <td>{l.user || '—'}</td>
                         <td className="small muted">{l.ip || '—'}</td>
-                        <td className="small muted">
-                          {l.details ? JSON.stringify(l.details) : ''}
-                        </td>
+                        <td className="small muted">{formatAuditDetails(l)}</td>
                       </tr>
                     );
                   })}
                 </tbody>
               </table>
+              {auditLogs.length === 0 && <div className="empty">No audit logs recorded yet.</div>}
             </div>
           )}
         </>
@@ -390,6 +420,18 @@ export function AdminView({ activeSubTab = 'users' }) {
           )}
         </>
       )}
+
+      {/* Class Section Modal */}
+      <ClassSectionModal
+        isOpen={isClassModalOpen}
+        teachers={users.filter((u) => u.role === 'teacher')}
+        onClose={() => setIsClassModalOpen(false)}
+        onSaved={() => {
+          setIsClassModalOpen(false);
+          loadUsers();
+          showToast('Class section created.');
+        }}
+      />
 
       {/* User Form Modal */}
       <UserFormModal
@@ -591,6 +633,109 @@ function UserFormModal({ isOpen, user, classes, onClose, onSaved }) {
           </button>
           <button type="submit" className="btn primary" disabled={saving}>
             {saving ? <span className="spinner" /> : 'Save Account'}
+          </button>
+        </div>
+      </form>
+    </Modal>
+  );
+}
+
+function formatAuditDetails(log) {
+  const parts = [];
+  if (log.target_label) parts.push(log.target_label);
+  const d = log.details;
+  if (d && typeof d === 'object' && !Array.isArray(d)) {
+    for (const [k, v] of Object.entries(d)) {
+      if (v === null || v === undefined || v === '') continue;
+      const val = Array.isArray(v) ? v.join(', ') : String(v);
+      parts.push(`${k.replace(/_/g, ' ')}: ${val}`);
+    }
+  }
+  return parts.length > 0 ? parts.join(' • ') : '—';
+}
+
+function ClassSectionModal({ isOpen, teachers, onClose, onSaved }) {
+  const [name, setName] = useState('');
+  const [schoolYear, setSchoolYear] = useState('2026-2027');
+  const [teacherId, setTeacherId] = useState('');
+  const [errors, setErrors] = useState({});
+  const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    if (isOpen) {
+      setName('');
+      setSchoolYear('2026-2027');
+      setTeacherId('');
+      setErrors({});
+    }
+  }, [isOpen]);
+
+  const handleSubmit = async (e) => {
+    e.preventDefault();
+    setErrors({});
+    setSaving(true);
+    try {
+      await post('/api/classes', {
+        name,
+        grade_level: 8,
+        school_year: schoolYear,
+        teacher_id: teacherId || null,
+      });
+      onSaved();
+    } catch (err) {
+      if (err.details) setErrors(err.details);
+      else setErrors({ form: err.message });
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <Modal isOpen={isOpen} onClose={onClose} title="New Class Section">
+      <form className="stack" onSubmit={handleSubmit} noValidate>
+        {errors.form && <div className="banner bad">{errors.form}</div>}
+
+        <div className={`field ${errors.name ? 'bad' : ''}`}>
+          <label>Section Name</label>
+          <input
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            placeholder="e.g. Grade 8 - St. Mark"
+            required
+          />
+          {errors.name && <div className="err">{errors.name}</div>}
+        </div>
+
+        <div className="row" style={{ alignItems: 'flex-start' }}>
+          <div className="field grow">
+            <label>School Year</label>
+            <input
+              value={schoolYear}
+              onChange={(e) => setSchoolYear(e.target.value)}
+              placeholder="2026-2027"
+            />
+          </div>
+
+          <div className={`field grow ${errors.teacher_id ? 'bad' : ''}`}>
+            <label>Assigned Teacher</label>
+            <select value={teacherId} onChange={(e) => setTeacherId(e.target.value)}>
+              <option value="">(Unassigned)</option>
+              {teachers.map((t) => (
+                <option key={t.id} value={t.id}>
+                  {t.full_name} ({t.username})
+                </option>
+              ))}
+            </select>
+            {errors.teacher_id && <div className="err">{errors.teacher_id}</div>}
+          </div>
+        </div>
+
+        <div className="row" style={{ justifyContent: 'flex-end', marginTop: 12 }}>
+          <button type="button" className="btn" onClick={onClose}>
+            Cancel
+          </button>
+          <button type="submit" className="btn primary" disabled={saving}>
+            {saving ? <span className="spinner" /> : 'Create Section'}
           </button>
         </div>
       </form>

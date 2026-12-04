@@ -19,14 +19,15 @@ export function ItemBankView() {
   const [deletingItem, setDeletingItem] = useState(null);
   const [isAssessmentModalOpen, setIsAssessmentModalOpen] = useState(false);
 
-  const loadItems = async () => {
+  const loadItems = async (comp = competencyFilter, ass = assessmentFilter) => {
     setLoading(true);
     try {
       const qs = new URLSearchParams();
-      if (competencyFilter) qs.append('competency', competencyFilter);
-      if (assessmentFilter) qs.append('assessment', assessmentFilter);
+      if (comp) qs.append('competency', comp);
+      if (ass) qs.append('assessment', ass);
 
-      const res = await get(`/api/items?${qs.toString()}`);
+      const queryStr = qs.toString();
+      const res = await get(`/api/items${queryStr ? `?${queryStr}` : ''}`);
       setItems(res.items || []);
       setAssessments(res.assessments || []);
       setClasses(res.classes || []);
@@ -38,7 +39,7 @@ export function ItemBankView() {
   };
 
   useEffect(() => {
-    loadItems();
+    loadItems(competencyFilter, assessmentFilter);
   }, [competencyFilter, assessmentFilter]);
 
   const handleOpenNew = () => {
@@ -67,6 +68,16 @@ export function ItemBankView() {
     try {
       await patch(`/api/assessments/${a.id}/status`, { is_open: !a.is_open });
       showToast(a.is_open ? 'Assessment closed.' : 'Assessment opened.');
+      loadItems();
+    } catch (err) {
+      showToast(err.message);
+    }
+  };
+
+  const handleToggleResults = async (a) => {
+    try {
+      await patch(`/api/assessments/${a.id}/results-visibility`, { show_results: !a.show_results });
+      showToast(a.show_results ? 'Student results hidden.' : 'Student results visible.');
       loadItems();
     } catch (err) {
       showToast(err.message);
@@ -107,7 +118,7 @@ export function ItemBankView() {
             <option value="">All Assessments</option>
             {assessments.map((a) => (
               <option key={a.id} value={a.id}>
-                {a.title}
+                {a.title}{a.class_name ? ` (${a.class_name})` : ''}
               </option>
             ))}
           </select>
@@ -136,14 +147,22 @@ export function ItemBankView() {
                   <span className={`chip ${a.is_open ? 'ok' : 'gray'}`}>
                     {a.is_open ? 'Open' : 'Closed'}
                   </span>{' '}
+                  <span className={`chip ${a.show_results !== false ? 'ok' : 'warn'}`}>
+                    {a.show_results !== false ? 'Results Visible' : 'Results Hidden'}
+                  </span>{' '}
                   {a.locked && <span className="chip gray">Locked</span>}
                   <div className="small muted">
                     {a.class_name ? `${a.class_name} • ` : ''}{a.type} • {a.item_count} item(s)
                   </div>
                 </div>
-                <button className="btn sm" onClick={() => handleToggleAssessment(a)}>
-                  {a.is_open ? 'Close' : 'Open'}
-                </button>
+                <div className="row" style={{ gap: 6 }}>
+                  <button className="btn sm" onClick={() => handleToggleResults(a)}>
+                    {a.show_results !== false ? 'Hide Results' : 'Show Results'}
+                  </button>
+                  <button className="btn sm" onClick={() => handleToggleAssessment(a)}>
+                    {a.is_open ? 'Close' : 'Open'}
+                  </button>
+                </div>
               </div>
             ))}
           </div>
@@ -165,7 +184,16 @@ export function ItemBankView() {
           {items.map((i) => (
             <div key={i.id} className="card">
               <div className="row" style={{ justifyContent: 'space-between' }}>
-                <span className="chip">{i.competency_short}</span>
+                <div className="row" style={{ gap: 6 }}>
+                  <span className="chip">{i.competency_short}</span>
+                  <span className="chip gray">
+                    {i.item_type === 'true_false'
+                      ? 'True / False'
+                      : i.item_type === 'fill_blank'
+                      ? 'Fill in the Blank'
+                      : 'Multiple Choice'}
+                  </span>
+                </div>
                 <span className="small muted">
                   {i.assessment_title.replace(/^.*?:\s*/, '')} • Q{i.position}
                 </span>
@@ -174,26 +202,33 @@ export function ItemBankView() {
               <div style={{ marginTop: 8 }}>{i.stem}</div>
               <SystemDisplay lines={i.system} />
 
-              <div style={{ marginTop: 8 }}>
-                {i.options.map((o) => {
-                  const tag = taxonomy.find((t) => t.code === o.misconception_code);
-                  return (
-                    <div
-                      key={o.id}
-                      className="small row"
-                      style={{ gap: 8, margin: '4px 0', alignItems: 'center' }}
-                    >
-                      <b>{o.id}</b>
-                      <MathText>{o.text}</MathText>
-                      {o.correct ? (
-                        <span className="chip ok">Correct</span>
-                      ) : tag ? (
-                        <span className="chip warn">{tag.label}</span>
-                      ) : null}
-                    </div>
-                  );
-                })}
-              </div>
+              {i.item_type === 'fill_blank' ? (
+                <div className="small row" style={{ gap: 8, marginTop: 8 }}>
+                  <span className="chip ok">Correct Answer</span>
+                  <MathText className="bold">{i.correct_answer}</MathText>
+                </div>
+              ) : (
+                <div style={{ marginTop: 8 }}>
+                  {(i.options || []).map((o) => {
+                    const tag = taxonomy.find((t) => t.code === o.misconception_code);
+                    return (
+                      <div
+                        key={o.id}
+                        className="small row"
+                        style={{ gap: 8, margin: '4px 0', alignItems: 'center' }}
+                      >
+                        <b>{o.id}</b>
+                        <MathText>{o.text}</MathText>
+                        {o.correct ? (
+                          <span className="chip ok">Correct</span>
+                        ) : tag ? (
+                          <span className="chip warn">{tag.label}</span>
+                        ) : null}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
 
               <div className="row" style={{ marginTop: 12 }}>
                 {i.locked ? (
@@ -277,10 +312,12 @@ function ItemEditorModal({
 }) {
   const [assessmentId, setAssessmentId] = useState('');
   const [competencyId, setCompetencyId] = useState('');
+  const [itemType, setItemType] = useState('multiple_choice');
   const [stem, setStem] = useState('');
   const [systemText, setSystemText] = useState('');
   const [points, setPoints] = useState(1);
   const [correctIdx, setCorrectIdx] = useState(0);
+  const [correctAnswer, setCorrectAnswer] = useState('');
   const [options, setOptions] = useState([
     { text: '', code: '' },
     { text: '', code: '' },
@@ -294,25 +331,47 @@ function ItemEditorModal({
     if (item) {
       setAssessmentId(item.assessment_id);
       setCompetencyId(item.competency_id);
+      const t = item.item_type || 'multiple_choice';
+      setItemType(t);
       setStem(item.stem || '');
       setSystemText((item.system || []).join('\n'));
       setPoints(item.points || 1);
-      const opts = (item.options || []).map((o) => ({
-        text: o.text || '',
-        code: o.misconception_code || '',
-      }));
-      while (opts.length < 4) opts.push({ text: '', code: '' });
-      setOptions(opts);
-      const cIdx = (item.options || []).findIndex((o) => o.correct);
-      setCorrectIdx(cIdx >= 0 ? cIdx : 0);
+      setCorrectAnswer(item.correct_answer || '');
+      if (t === 'true_false') {
+        const opts = (item.options || []).map((o) => ({
+          text: o.text || '',
+          code: o.misconception_code || '',
+        }));
+        setOptions(
+          opts.length === 2
+            ? opts
+            : [
+                { text: 'True', code: '' },
+                { text: 'False', code: '' },
+              ]
+        );
+        const cIdx = (item.options || []).findIndex((o) => o.correct);
+        setCorrectIdx(cIdx >= 0 ? cIdx : 0);
+      } else {
+        const opts = (item.options || []).map((o) => ({
+          text: o.text || '',
+          code: o.misconception_code || '',
+        }));
+        while (opts.length < 4) opts.push({ text: '', code: '' });
+        setOptions(opts);
+        const cIdx = (item.options || []).findIndex((o) => o.correct);
+        setCorrectIdx(cIdx >= 0 ? cIdx : 0);
+      }
     } else {
       const unlocked = assessments.find((a) => !a.locked);
       setAssessmentId((unlocked || assessments[0])?.id || '');
       setCompetencyId(competencies[0]?.id || '');
+      setItemType('multiple_choice');
       setStem('');
       setSystemText('');
       setPoints(1);
       setCorrectIdx(0);
+      setCorrectAnswer('');
       setOptions([
         { text: '', code: '' },
         { text: '', code: '' },
@@ -322,6 +381,26 @@ function ItemEditorModal({
     }
     setErrors({});
   }, [item, assessments, competencies, isOpen]);
+
+  const handleItemTypeChange = (nextType) => {
+    setItemType(nextType);
+    setErrors({});
+    if (nextType === 'true_false') {
+      setOptions([
+        { text: 'True', code: '' },
+        { text: 'False', code: '' },
+      ]);
+      setCorrectIdx(0);
+    } else if (nextType === 'multiple_choice' && options.length < 4) {
+      setOptions([
+        { text: '', code: '' },
+        { text: '', code: '' },
+        { text: '', code: '' },
+        { text: '', code: '' },
+      ]);
+      setCorrectIdx(0);
+    }
+  };
 
   const handleOptionChange = (idx, field, val) => {
     const next = [...options];
@@ -337,17 +416,22 @@ function ItemEditorModal({
     const payload = {
       assessment_id: assessmentId,
       competency_id: competencyId,
+      item_type: itemType,
       stem,
       points: Number(points),
       system: systemText
         .split('\n')
         .map((s) => s.trim())
         .filter(Boolean),
-      options: options.map((opt, idx) => ({
-        text: opt.text,
-        correct: idx === correctIdx,
-        code: opt.code || null,
-      })),
+      ...(itemType === 'fill_blank'
+        ? { correct_answer: correctAnswer }
+        : {
+            options: options.map((opt, idx) => ({
+              text: opt.text,
+              correct: idx === correctIdx,
+              code: idx === correctIdx ? null : opt.code || null,
+            })),
+          }),
     };
 
     try {
@@ -382,12 +466,21 @@ function ItemEditorModal({
             >
               {assessments.map((a) => (
                 <option key={a.id} value={a.id}>
-                  {a.title}
+                  {a.title}{a.class_name ? ` (${a.class_name})` : ''}
                 </option>
               ))}
             </select>
           </div>
         )}
+
+        <div className="field">
+          <label>Question Type</label>
+          <select value={itemType} onChange={(e) => handleItemTypeChange(e.target.value)}>
+            <option value="multiple_choice">Multiple Choice</option>
+            <option value="true_false">True or False</option>
+            <option value="fill_blank">Fill in the Blank</option>
+          </select>
+        </div>
 
         <div className={`field ${errors.competency_id ? 'bad' : ''}`}>
           <label>Competency</label>
@@ -428,43 +521,60 @@ function ItemEditorModal({
           />
         </div>
 
-        <div className={`field ${errors.options ? 'bad' : ''}`}>
-          <label>
-            Answer Choices{' '}
-            <span className="muted small">
-              (select the radio for the correct option; tag incorrect distractors with the misconception pattern)
-            </span>
-          </label>
+        {itemType === 'fill_blank' ? (
+          <div className={`field ${errors.correct_answer ? 'bad' : ''}`}>
+            <label>
+              Correct Answer{' '}
+              <span className="muted small">(spaces and letter case are ignored when grading)</span>
+            </label>
+            <input
+              value={correctAnswer}
+              onChange={(e) => setCorrectAnswer(e.target.value)}
+              placeholder="e.g. (4, 2) or x = 4 or no solution"
+            />
+            {errors.correct_answer && <div className="err">{errors.correct_answer}</div>}
+          </div>
+        ) : (
+          <div className={`field ${errors.options ? 'bad' : ''}`}>
+            <label>
+              Answer Choices{' '}
+              <span className="muted small">
+                (select the radio for the correct option; optionally tag incorrect choices)
+              </span>
+            </label>
 
-          {options.map((opt, k) => (
-            <div key={k} className="opt-edit">
-              <input
-                type="radio"
-                name="correct_choice"
-                checked={correctIdx === k}
-                onChange={() => setCorrectIdx(k)}
-                aria-label={`Correct option ${'ABCD'[k]}`}
-              />
-              <input
-                placeholder={`Option ${'ABCD'[k]}`}
-                value={opt.text}
-                onChange={(e) => handleOptionChange(k, 'text', e.target.value)}
-              />
-              <select
-                value={opt.code}
-                onChange={(e) => handleOptionChange(k, 'code', e.target.value)}
-              >
-                <option value="">(no misconception tag)</option>
-                {taxonomy.map((t) => (
-                  <option key={t.code} value={t.code}>
-                    {t.label}
-                  </option>
-                ))}
-              </select>
-            </div>
-          ))}
-          {errors.options && <div className="err">{errors.options}</div>}
-        </div>
+            {options.map((opt, k) => (
+              <div key={k} className="opt-edit">
+                <input
+                  type="radio"
+                  name="correct_choice"
+                  checked={correctIdx === k}
+                  onChange={() => setCorrectIdx(k)}
+                  aria-label={`Correct option ${'ABCD'[k]}`}
+                />
+                <input
+                  placeholder={`Option ${'ABCD'[k]}`}
+                  value={opt.text}
+                  readOnly={itemType === 'true_false'}
+                  onChange={(e) => handleOptionChange(k, 'text', e.target.value)}
+                />
+                <select
+                  value={correctIdx === k ? '' : opt.code}
+                  disabled={correctIdx === k}
+                  onChange={(e) => handleOptionChange(k, 'code', e.target.value)}
+                >
+                  <option value="">(no misconception tag)</option>
+                  {taxonomy.map((t) => (
+                    <option key={t.code} value={t.code}>
+                      {t.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            ))}
+            {errors.options && <div className="err">{errors.options}</div>}
+          </div>
+        )}
 
         <div className="field">
           <label>Points</label>
@@ -498,6 +608,7 @@ function AssessmentModal({ isOpen, classes, onClose, onSaved }) {
   const [classId, setClassId] = useState('');
   const [description, setDescription] = useState('');
   const [isOpenFlag, setIsOpenFlag] = useState(true);
+  const [showResultsFlag, setShowResultsFlag] = useState(true);
   const [errors, setErrors] = useState({});
   const [saving, setSaving] = useState(false);
 
@@ -508,6 +619,7 @@ function AssessmentModal({ isOpen, classes, onClose, onSaved }) {
       setClassId(classes[0]?.id || '');
       setDescription('');
       setIsOpenFlag(true);
+      setShowResultsFlag(true);
       setErrors({});
     }
   }, [isOpen, classes]);
@@ -523,6 +635,7 @@ function AssessmentModal({ isOpen, classes, onClose, onSaved }) {
         class_id: classId,
         description,
         is_open: isOpenFlag,
+        show_results: showResultsFlag,
       });
       onSaved(res.assessment);
     } catch (err) {
@@ -590,6 +703,16 @@ function AssessmentModal({ isOpen, classes, onClose, onSaved }) {
             style={{ width: 'auto' }}
           />
           Open for students immediately
+        </label>
+
+        <label className="row small" style={{ gap: 8, cursor: 'pointer' }}>
+          <input
+            type="checkbox"
+            checked={showResultsFlag}
+            onChange={(e) => setShowResultsFlag(e.target.checked)}
+            style={{ width: 'auto' }}
+          />
+          Allow students to view results after submitting
         </label>
 
         <div className="row" style={{ justifyContent: 'flex-end', marginTop: 12 }}>

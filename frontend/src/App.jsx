@@ -6,6 +6,7 @@ import { StudentView } from './views/StudentView';
 import { TeacherView } from './views/TeacherView';
 import { AdminView } from './views/AdminView';
 import { ItemBankView } from './views/ItemBankView';
+import { GraphingCalculator } from './components/GraphingCalculator';
 
 export function App() {
   const { user, loading } = useAuth();
@@ -35,8 +36,12 @@ export function App() {
   }
 
   const renderContent = () => {
+    if (currentTab === 'graph') {
+      return <GraphingCalculator />;
+    }
+
     if (user.role === 'student') {
-      return <StudentView />;
+      return <StudentView activeSubTab={currentTab} />;
     }
 
     if (user.role === 'teacher') {

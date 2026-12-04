@@ -14,12 +14,17 @@ export function Navbar({ currentTab, setTab }) {
   const getTabs = () => {
     switch (user.role) {
       case 'student':
-        return [{ id: 'assessments', label: 'My Assessments' }];
+        return [
+          { id: 'assessments', label: 'My Assessments' },
+          { id: 'graph', label: 'Graphing Calculator' },
+          { id: 'profile', label: 'My Profile' },
+        ];
       case 'teacher':
         return [
           { id: 'class-results', label: 'Class Results' },
           { id: 'compare', label: 'Pre/Post Analytics' },
           { id: 'items', label: 'Item Bank' },
+          { id: 'graph', label: 'Graphing Calculator' },
         ];
       case 'admin':
         return [

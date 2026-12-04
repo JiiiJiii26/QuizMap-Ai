@@ -14,6 +14,36 @@ function allowedAssessments(user) {
   return db.assessments.filter((a) => mine.includes(a.class_id));
 }
 
+function getAssessmentShowResults(assessmentId) {
+  const map = db.settings().assessment_settings || {};
+  return map[assessmentId]?.show_results !== false;
+}
+
+function setAssessmentShowResults(assessmentId, showResults) {
+  const map = { ...(db.settings().assessment_settings || {}) };
+  map[assessmentId] = { ...(map[assessmentId] || {}), show_results: !!showResults };
+  db.saveSetting('assessment_settings', map);
+}
+
+function unpackItem(item) {
+  const opts = Array.isArray(item.options) ? item.options : [];
+  if (opts.length === 1 && opts[0]?.id === '__fib__') {
+    return {
+      ...item,
+      item_type: 'fill_blank',
+      correct_answer: opts[0].text || '',
+      options: [],
+    };
+  }
+  const type = opts[0]?.item_type === 'true_false' ? 'true_false' : 'multiple_choice';
+  return {
+    ...item,
+    item_type: type,
+    correct_answer: null,
+    options: opts,
+  };
+}
+
 function presentAssessment(a) {
   const cls = db.classes.get(a.class_id);
   return {
@@ -22,6 +52,7 @@ function presentAssessment(a) {
     type: a.type,
     description: a.description,
     is_open: a.is_open,
+    show_results: getAssessmentShowResults(a.id),
     class_id: a.class_id,
     class_name: cls ? cls.name : '',
     item_count: db.items.filter((i) => i.assessment_id === a.id).length,
@@ -30,10 +61,11 @@ function presentAssessment(a) {
 }
 
 function present(item) {
-  const a = db.assessments.get(item.assessment_id);
-  const c = db.competencies.get(item.competency_id);
-  return { ...item, assessment_title: a.title, competency_short: c.short, competency_code: c.code,
-    locked: !!db.attempts.find((t) => t.assessment_id === item.assessment_id) };
+  const u = unpackItem(item);
+  const a = db.assessments.get(u.assessment_id);
+  const c = db.competencies.get(u.competency_id);
+  return { ...u, assessment_title: a.title, competency_short: c.short, competency_code: c.code,
+    locked: !!db.attempts.find((t) => t.assessment_id === u.assessment_id) };
 }
 
 function listItems(user, { competency_id, assessment_id } = {}) {
@@ -42,8 +74,12 @@ function listItems(user, { competency_id, assessment_id } = {}) {
     .sort((a, b) => a.assessment_id.localeCompare(b.assessment_id) || a.position - b.position).map(present);
 }
 
+const ITEM_TYPES = ['multiple_choice', 'true_false', 'fill_blank'];
+
 function validate(p) {
   const errors = {};
+  const itemType = p.item_type || 'multiple_choice';
+  if (!ITEM_TYPES.includes(itemType)) errors.item_type = 'Choose a valid question type.';
   const stem = typeof p.stem === 'string' ? p.stem.trim() : '';
   if (stem.length < 10 || stem.length > 400) errors.stem = 'Write the question (10-400 characters).';
   const system = Array.isArray(p.system) ? p.system.map((s) => String(s).trim()).filter(Boolean) : [];
@@ -52,16 +88,43 @@ function validate(p) {
   if (!db.assessments.get(p.assessment_id)) errors.assessment_id = 'Choose an assessment.';
   const points = Number(p.points ?? 1);
   if (!Number.isInteger(points) || points < 1 || points > 5) errors.points = 'Points must be 1-5.';
-  const raw = Array.isArray(p.options) ? p.options : [];
-  const opts = raw.map((o) => ({ text: String(o.text || '').trim(), correct: !!o.correct, code: o.code || null })).filter((o) => o.text);
-  if (opts.length < 3 || opts.length > 5) errors.options = 'Provide 3-5 answer options.';
-  else if (opts.filter((o) => o.correct).length !== 1) errors.options = 'Mark exactly one option as correct.';
-  else if (new Set(opts.map((o) => o.text)).size !== opts.length) errors.options = 'Options must be different from each other.';
-  else if (opts.some((o) => o.correct && o.code)) errors.options = 'The correct answer cannot carry a misconception tag.';
-  else if (opts.some((o) => o.code && !db.taxonomy.find((t) => t.code === o.code))) errors.options = 'Unknown misconception tag.';
+
+  let options = [];
+  let correctAnswer = null;
+
+  if (itemType === 'fill_blank') {
+    const ans = typeof p.correct_answer === 'string' ? p.correct_answer.trim() : '';
+    if (ans.length < 1 || ans.length > 120) errors.correct_answer = 'Enter the expected answer (1-120 characters).';
+    options = [{ id: '__fib__', text: ans, correct: true, item_type: 'fill_blank' }];
+  } else {
+    const raw = Array.isArray(p.options) ? p.options : [];
+    const opts = raw.map((o) => ({ text: String(o.text || '').trim(), correct: !!o.correct, code: o.code || null })).filter((o) => o.text);
+    const minOpts = itemType === 'true_false' ? 2 : 3;
+    const maxOpts = itemType === 'true_false' ? 2 : 5;
+    if (opts.length < minOpts || opts.length > maxOpts) {
+      errors.options = itemType === 'true_false' ? 'Provide True and False options.' : 'Provide 3-5 answer options.';
+    } else if (opts.filter((o) => o.correct).length !== 1) errors.options = 'Mark exactly one option as correct.';
+    else if (new Set(opts.map((o) => o.text)).size !== opts.length) errors.options = 'Options must be different from each other.';
+    else if (opts.some((o) => o.correct && o.code)) errors.options = 'The correct answer cannot carry a misconception tag.';
+    else if (opts.some((o) => o.code && !db.taxonomy.find((t) => t.code === o.code))) errors.options = 'Unknown misconception tag.';
+    options = opts.map((o, i) => ({
+      id: 'ABCDE'[i],
+      text: o.text,
+      correct: o.correct,
+      misconception_code: o.code,
+      ...(itemType === 'true_false' && i === 0 ? { item_type: 'true_false' } : {}),
+    }));
+  }
+
   if (Object.keys(errors).length) throw new HttpError(400, 'Please fix the highlighted fields.', errors);
-  return { stem, system, competency_id: p.competency_id, assessment_id: p.assessment_id, points,
-    options: opts.map((o, i) => ({ id: 'ABCDE'[i], text: o.text, correct: o.correct, misconception_code: o.code })) };
+  return {
+    stem,
+    system,
+    competency_id: p.competency_id,
+    assessment_id: p.assessment_id,
+    points,
+    options,
+  };
 }
 
 function assertEditable(user, assessmentId) {
@@ -131,6 +194,7 @@ function createAssessment(user, p) {
     is_published: true,
     created_at: new Date().toISOString(),
   });
+  if (p.show_results === false) setAssessmentShowResults(assessment.id, false);
   audit.log('assessment_created', { userId: user.id, targetId: assessment.id, details: { title, type: p.type, class_id: cls.id } });
   return presentAssessment(assessment);
 }
@@ -146,6 +210,17 @@ function setAssessmentOpen(user, id, isOpen) {
   return presentAssessment(db.assessments.get(id));
 }
 
+function setAssessmentResultsVisible(user, id, showResults) {
+  const existing = db.assessments.get(id);
+  if (!existing) throw new HttpError(404, 'Assessment not found.');
+  if (!allowedAssessments(user).some((a) => a.id === id)) {
+    throw new HttpError(403, 'You cannot manage this assessment.');
+  }
+  setAssessmentShowResults(id, !!showResults);
+  audit.log('assessment_results_visibility_changed', { userId: user.id, targetId: id, details: { show_results: !!showResults } });
+  return presentAssessment(db.assessments.get(id));
+}
+
 module.exports = {
   listItems,
   createItem,
@@ -156,4 +231,7 @@ module.exports = {
   presentAssessment,
   createAssessment,
   setAssessmentOpen,
+  setAssessmentResultsVisible,
+  getAssessmentShowResults,
+  unpackItem,
 };

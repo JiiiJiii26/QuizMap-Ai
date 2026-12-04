@@ -6,24 +6,32 @@ const config = require('../config');
 const audit = require('./audit');
 const ai = require('./ai');
 const { HttpError } = require('../http');
-const { scoreAttempt } = require('./scoring');
+const { scoreAttempt, getResponseText } = require('./scoring');
 const { diagnose } = require('./diagnostic');
 const recommendations = require('./recommendations');
+const { getAssessmentShowResults, unpackItem } = require('./content');
 
-const itemsOf = (assessmentId) => db.items.filter((i) => i.assessment_id === assessmentId).sort((a, b) => a.position - b.position);
-const classOf = (studentId) => {
-  const e = db.enrollments.find((x) => x.student_id === studentId);
-  return e ? e.class_id : null;
-};
+const itemsOf = (assessmentId) => db.items.filter((i) => i.assessment_id === assessmentId).sort((a, b) => a.position - b.position).map(unpackItem);
+const classesOf = (studentId) => db.enrollments.filter((x) => x.student_id === studentId).map((x) => x.class_id);
+const classOf = (studentId) => classesOf(studentId)[0] || null;
 
 function listForStudent(student) {
-  const classId = classOf(student.id);
-  return db.assessments.filter((a) => a.class_id === classId && a.is_published).map((a) => {
+  const classIds = new Set(classesOf(student.id));
+  return db.assessments.filter((a) => classIds.has(a.class_id) && a.is_published).map((a) => {
     const attempt = db.attempts.find((t) => t.assessment_id === a.id && t.student_id === student.id);
+    const showResults = getAssessmentShowResults(a.id);
+    const cls = db.classes.get(a.class_id);
     return {
       id: a.id, title: a.title, type: a.type, description: a.description, is_open: a.is_open,
+      show_results: showResults,
+      class_id: a.class_id,
+      class_name: cls ? cls.name : '',
       item_count: itemsOf(a.id).length,
-      attempt: attempt ? { id: attempt.id, status: attempt.status, percentage: attempt.percentage, submitted_at: attempt.submitted_at } : null,
+      attempt: attempt ? {
+        id: attempt.id, status: attempt.status,
+        percentage: showResults ? attempt.percentage : null,
+        submitted_at: attempt.submitted_at,
+      } : null,
     };
   });
 }
@@ -31,7 +39,7 @@ function listForStudent(student) {
 /** Questions go to the browser WITHOUT correct flags or misconception tags. */
 function start(student, assessmentId) {
   const a = db.assessments.get(assessmentId);
-  if (!a || a.class_id !== classOf(student.id) || !a.is_published)
+  if (!a || !classesOf(student.id).includes(a.class_id) || !a.is_published)
     throw new HttpError(404, 'This assessment is closed or not assigned to you.'); // UC-2.1 E3
   if (!a.is_open) throw new HttpError(409, 'This assessment is closed or not assigned to you.');
   const items = itemsOf(a.id);
@@ -49,8 +57,8 @@ function start(student, assessmentId) {
     attempt_id: attempt.id, started_at: attempt.started_at,
     assessment: { id: a.id, title: a.title, type: a.type, instructions: a.instructions },
     items: items.map((i) => ({
-      id: i.id, position: i.position, stem: i.stem, system: i.system,
-      options: i.options.map((o) => ({ id: o.id, text: o.text })),
+      id: i.id, position: i.position, item_type: i.item_type || 'multiple_choice', stem: i.stem, system: i.system,
+      options: (i.options || []).map((o) => ({ id: o.id, text: o.text })),
     })),
   };
 }
@@ -89,9 +97,14 @@ function submit(student, attemptId, answers) {
   if (!answers || typeof answers !== 'object' || Array.isArray(answers)) throw new HttpError(400, 'answers must be an object.');
   const items = itemsOf(attempt.assessment_id);
   const clean = {};
-  for (const [iid, oid] of Object.entries(answers)) {
+  for (const [iid, val] of Object.entries(answers)) {
     const item = items.find((i) => i.id === iid);
-    if (item && item.options.some((o) => o.id === oid)) clean[iid] = oid;
+    if (!item) continue;
+    if (item.item_type === 'fill_blank') {
+      if (typeof val === 'string' && val.trim()) clean[iid] = val.trim().slice(0, 120);
+    } else if (item.options.some((o) => o.id === val)) {
+      clean[iid] = val;
+    }
   }
   const { flagIds } = finalize(attempt, clean);
   ai.enrichFlags(flagIds).catch(() => {}); // fire and forget: never blocks the student
@@ -103,6 +116,14 @@ function resultFor(student, attemptId) {
   if (!attempt || attempt.student_id !== student.id) throw new HttpError(404, 'Attempt not found.');
   if (attempt.status === 'in_progress') throw new HttpError(409, 'This attempt is not submitted yet.');
   const a = db.assessments.get(attempt.assessment_id);
+  if (!getAssessmentShowResults(a.id)) {
+    return {
+      results_hidden: true,
+      message: 'Your assessment has been submitted. Results are currently hidden by your teacher.',
+      attempt: { id: attempt.id, status: attempt.status, submitted_at: attempt.submitted_at },
+      assessment: { id: a.id, title: a.title, type: a.type },
+    };
+  }
   const items = itemsOf(a.id);
   const flags = db.flags.filter((f) => f.attempt_id === attemptId);
   const responses = db.responses.filter((r) => r.attempt_id === attemptId);
@@ -118,13 +139,16 @@ function resultFor(student, attemptId) {
 
   const review = items.map((i) => {
     const r = responses.find((x) => x.item_id === i.id);
-    const chosen = i.options.find((o) => o.id === r?.selected_option_id);
+    const isBlank = i.item_type === 'fill_blank';
+    const chosenOpt = !isBlank ? i.options.find((o) => o.id === r?.selected_option_id) : null;
+    const chosenText = isBlank ? getResponseText(r) : (chosenOpt ? chosenOpt.text : null);
+    const correctText = isBlank ? i.correct_answer : i.options.find((o) => o.correct).text;
     const flag = flags.find((f) => f.item_id === i.id);
     const tax = flag && db.taxonomy.find((t) => t.code === flag.category);
     const visible = flag && flag.status !== 'overridden';           // teacher override hides the flag from the student
     return {
-      item_id: i.id, position: i.position, stem: i.stem, system: i.system,
-      chosen: chosen ? chosen.text : null, correct_answer: i.options.find((o) => o.correct).text, is_correct: !!r?.is_correct,
+      item_id: i.id, position: i.position, item_type: i.item_type || 'multiple_choice', stem: i.stem, system: i.system,
+      chosen: chosenText, correct_answer: correctText, is_correct: !!r?.is_correct,
       hint: !r?.is_correct ? (tax ? tax.hint : 'Check your work by substituting your answer into the equations.') : null,
       ai_explanation: visible && flag.ai_status === 'ai' ? flag.ai_explanation : null,
       confirmed_misconception: flag && flag.status === 'confirmed' ? tax.label : null,
@@ -152,11 +176,12 @@ function resultFor(student, attemptId) {
 function profile(student) {
   const attempts = db.attempts.filter((t) => t.student_id === student.id && t.status === 'evaluated')
     .sort((a, b) => new Date(a.submitted_at) - new Date(b.submitted_at));
-  const history = attempts.map((t) => ({ id: t.id, title: db.assessments.get(t.assessment_id).title, percentage: t.percentage, submitted_at: t.submitted_at }));
-  const latest = attempts[attempts.length - 1];
-  const res = latest ? resultFor(student, latest.id) : null;
-  const approved = attempts.flatMap((t) => resultFor(student, t.id).recommendations);
-  return { history, latest: res && { title: res.assessment.title, competencies: res.competencies }, recommendations: approved.slice(-8) };
+  const resList = attempts.map((t) => ({ t, res: resultFor(student, t.id) }));
+  const history = resList.filter((x) => !x.res.results_hidden).map(({ t, res }) => ({ id: t.id, title: res.assessment.title, percentage: t.percentage, submitted_at: t.submitted_at }));
+  const visibleLatest = [...resList].reverse().find((x) => !x.res.results_hidden);
+  const latestRes = visibleLatest ? visibleLatest.res : null;
+  const approved = resList.filter((x) => !x.res.results_hidden).flatMap((x) => x.res.recommendations || []);
+  return { history, latest: latestRes && { title: latestRes.assessment.title, competencies: latestRes.competencies }, recommendations: approved.slice(-8) };
 }
 
 module.exports = { listForStudent, start, submit, resultFor, profile, finalize, itemsOf, classOf };

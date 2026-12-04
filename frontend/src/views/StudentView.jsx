@@ -1,12 +1,13 @@
 import React, { useState, useEffect } from 'react';
 import { useAuth } from '../context/AuthContext';
-import { get, post, when } from '../api';
+import { get, post, patch, when } from '../api';
 import { MathText, SystemDisplay } from '../components/MathDisplay';
 import { CompetencyBar } from '../components/CompetencyBar';
 import { Modal } from '../components/Modal';
+import { PasswordInput } from '../components/PasswordInput';
 
-export function StudentView() {
-  const { user } = useAuth();
+export function StudentView({ activeSubTab = 'assessments' }) {
+  const { user, refreshUser, showToast } = useAuth();
   const [assessments, setAssessments] = useState([]);
   const [profile, setProfile] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -33,10 +34,14 @@ export function StudentView() {
   };
 
   useEffect(() => {
-    if (view === 'list') {
+    if (view === 'list' && activeSubTab === 'assessments') {
       loadData();
     }
-  }, [view]);
+  }, [view, activeSubTab]);
+
+  if (activeSubTab === 'profile') {
+    return <StudentProfileView user={user} refreshUser={refreshUser} showToast={showToast} />;
+  }
 
   if (view === 'taking') {
     return (
@@ -85,19 +90,28 @@ export function StudentView() {
                 let statusBadge, actionBtn;
 
                 if (at && at.status === 'evaluated') {
-                  statusBadge = <span className="chip ok">Completed - {Math.round(at.percentage)}%</span>;
-                  actionBtn = (
-                    <button
-                      className="btn"
-                      onClick={() => {
-                        setActiveAttemptId(at.id);
-                        setView('result');
-                      }}
-                    >
-                      View results
-                    </button>
-                  );
-                  } else if (a.item_count === 0) {
+                  if (a.show_results === false) {
+                    statusBadge = <span className="chip ok">Submitted</span>;
+                    actionBtn = (
+                      <button className="btn" disabled>
+                        Results hidden
+                      </button>
+                    );
+                  } else {
+                    statusBadge = <span className="chip ok">Completed - {Math.round(at.percentage)}%</span>;
+                    actionBtn = (
+                      <button
+                        className="btn"
+                        onClick={() => {
+                          setActiveAttemptId(at.id);
+                          setView('result');
+                        }}
+                      >
+                        View results
+                      </button>
+                    );
+                  }
+                } else if (a.item_count === 0) {
                     statusBadge = <span className="chip gray">No questions</span>;
                     actionBtn = <button className="btn" disabled>Not available</button>;
                 } else if (!a.is_open) {
@@ -141,7 +155,7 @@ export function StudentView() {
                         {statusBadge}
                       </div>
                       <div className="muted small">
-                        {kind} • {a.item_count} items • {a.description}
+                        {a.class_name ? `${a.class_name} • ` : ''}{kind} • {a.item_count} items • {a.description}
                       </div>
                     </div>
                     {actionBtn}
@@ -244,8 +258,16 @@ function AssessmentPlayer({ assessmentId, onFinished, onCancel }) {
     }
   };
 
+  const isAnswered = (val) => val !== undefined && val !== null && String(val).trim() !== '';
+
   const handleSelectOption = (itemId, optionId) => {
     const next = { ...answers, [itemId]: optionId };
+    saveAnswers(next);
+    setErrorBanner('');
+  };
+
+  const handleTextAnswer = (itemId, text) => {
+    const next = { ...answers, [itemId]: text };
     saveAnswers(next);
     setErrorBanner('');
   };
@@ -271,10 +293,10 @@ function AssessmentPlayer({ assessmentId, onFinished, onCancel }) {
   };
 
   const handleSubmitClick = () => {
-    if (!data) return;
-    const answeredCount = Object.keys(answers).length;
-    const total = data.items.length;
-    if (answeredCount < total) {
+    if (!data || submitting) return;
+    const list = Array.isArray(data.items) ? data.items : [];
+    const answered = list.filter((i) => isAnswered(answers[i.id])).length;
+    if (answered < list.length) {
       setShowWarning(true);
     } else {
       executeSubmit();
@@ -315,7 +337,7 @@ function AssessmentPlayer({ assessmentId, onFinished, onCancel }) {
       </div>
     );
   }
-  const answeredCount = items.filter((i) => answers[i.id]).length;
+  const answeredCount = items.filter((i) => isAnswered(answers[i.id])).length;
   const mins = String(Math.floor(elapsed / 60)).padStart(2, '0');
   const secs = String(elapsed % 60).padStart(2, '0');
 
@@ -351,7 +373,7 @@ function AssessmentPlayer({ assessmentId, onFinished, onCancel }) {
             <button
               key={it.id}
               type="button"
-              className={`${i === idx ? 'cur' : answers[it.id] ? 'done' : ''}`}
+              className={`${i === idx ? 'cur' : isAnswered(answers[it.id]) ? 'done' : ''}`}
               onClick={() => setIdx(i)}
             >
               {i + 1}
@@ -367,26 +389,40 @@ function AssessmentPlayer({ assessmentId, onFinished, onCancel }) {
         <h3 style={{ fontSize: '1.12rem', margin: '4px 0 6px' }}>{currentItem.stem}</h3>
         <SystemDisplay lines={currentItem.system} />
 
-        <div role="radiogroup" aria-label="Answer choices" style={{ marginTop: 14 }}>
-          {currentItem.options.map((opt, k) => {
-            const isSelected = answers[currentItem.id] === opt.id;
-            return (
-              <button
-                key={opt.id}
-                type="button"
-                className={`opt ${isSelected ? 'sel' : ''}`}
-                onClick={() => handleSelectOption(currentItem.id, opt.id)}
-              >
-                <span className="k">{'ABCDE'[k]}</span>
-                <MathText>{opt.text}</MathText>
-              </button>
-            );
-          })}
-        </div>
+        {currentItem.item_type === 'fill_blank' ? (
+          <div className="field" style={{ marginTop: 14, marginBottom: 0 }}>
+            <label htmlFor={`fib-${currentItem.id}`}>Your Answer</label>
+            <input
+              id={`fib-${currentItem.id}`}
+              value={answers[currentItem.id] || ''}
+              onChange={(e) => handleTextAnswer(currentItem.id, e.target.value)}
+              placeholder="Type your answer here..."
+              maxLength={120}
+            />
+          </div>
+        ) : (
+          <div role="radiogroup" aria-label="Answer choices" style={{ marginTop: 14 }}>
+            {(currentItem.options || []).map((opt, k) => {
+              const isSelected = answers[currentItem.id] === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  className={`opt ${isSelected ? 'sel' : ''}`}
+                  onClick={() => handleSelectOption(currentItem.id, opt.id)}
+                >
+                  <span className="k">{'ABCDE'[k]}</span>
+                  <MathText>{opt.text}</MathText>
+                </button>
+              );
+            })}
+          </div>
+        )}
       </div>
 
       <div className="row" style={{ justifyContent: 'space-between' }}>
         <button
+          type="button"
           className="btn"
           disabled={idx === 0}
           onClick={() => setIdx(Math.max(0, idx - 1))}
@@ -397,6 +433,7 @@ function AssessmentPlayer({ assessmentId, onFinished, onCancel }) {
         <div className="row">
           {idx < items.length - 1 && (
             <button
+              type="button"
               className="btn primary"
               onClick={() => setIdx(Math.min(items.length - 1, idx + 1))}
             >
@@ -405,6 +442,7 @@ function AssessmentPlayer({ assessmentId, onFinished, onCancel }) {
           )}
 
           <button
+            type="button"
             className={`btn ${idx === items.length - 1 ? 'primary' : ''}`}
             disabled={submitting}
             onClick={handleSubmitClick}
@@ -473,6 +511,26 @@ function AssessmentResult({ attemptId, onBack }) {
     return (
       <div className="empty">
         <span className="spinner" />
+      </div>
+    );
+  }
+
+  if (data.results_hidden) {
+    return (
+      <div className="stack" style={{ maxWidth: 680, margin: '0 auto' }}>
+        <button className="btn sm" onClick={onBack} style={{ width: 'fit-content' }}>
+          ← Back to Assessments
+        </button>
+        <div className="card stack">
+          <div className="row">
+            <h2>{data.assessment.title}</h2>
+            <span className="chip ok">Submitted</span>
+          </div>
+          <div className="banner info">
+            {data.message || 'Your assessment has been submitted. Results are currently hidden by your teacher.'}
+          </div>
+          <div className="muted small">Submitted {when(data.attempt.submitted_at)}</div>
+        </div>
       </div>
     );
   }
@@ -589,6 +647,196 @@ function AssessmentResult({ attemptId, onBack }) {
               )}
             </details>
           ))}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ---------------- Student Profile & Join Class Component ----------------
+function StudentProfileView({ user, refreshUser, showToast }) {
+  const [fullName, setFullName] = useState(user.full_name || '');
+  const [email, setEmail] = useState(user.email || '');
+  const [currentPassword, setCurrentPassword] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmNewPassword, setConfirmNewPassword] = useState('');
+  const [errors, setErrors] = useState({});
+  const [saving, setSaving] = useState(false);
+
+  const [joinCode, setJoinCode] = useState('');
+  const [joinRequests, setJoinRequests] = useState([]);
+  const [joining, setJoining] = useState(false);
+
+  const loadJoinRequests = async () => {
+    try {
+      const res = await get('/api/student/join-requests');
+      setJoinRequests(res.requests || []);
+    } catch {
+      // ignore
+    }
+  };
+
+  useEffect(() => {
+    loadJoinRequests();
+  }, []);
+
+  const handleSaveProfile = async (e) => {
+    e.preventDefault();
+    setErrors({});
+
+    const nextErrs = {};
+    if (/\d/.test(fullName)) nextErrs.full_name = 'Full name cannot contain numbers.';
+    if (newPassword || currentPassword) {
+      if (!currentPassword) nextErrs.current_password = 'Enter your current password.';
+      if (newPassword.length < 6) nextErrs.new_password = 'New password must be at least 6 characters.';
+      if (newPassword !== confirmNewPassword) nextErrs.confirm_new_password = 'Passwords do not match.';
+    }
+    if (Object.keys(nextErrs).length > 0) {
+      setErrors(nextErrs);
+      return;
+    }
+
+    setSaving(true);
+    try {
+      await patch('/api/auth/profile', {
+        full_name: fullName,
+        email,
+        ...(newPassword ? { current_password: currentPassword, new_password: newPassword } : {}),
+      });
+      await refreshUser();
+      setCurrentPassword('');
+      setNewPassword('');
+      setConfirmNewPassword('');
+      showToast('Profile updated successfully.');
+    } catch (err) {
+      if (err.details) setErrors(err.details);
+      else setErrors({ form: err.message });
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleJoinClass = async (e) => {
+    e.preventDefault();
+    if (!joinCode.trim()) return;
+    setJoining(true);
+    try {
+      await post('/api/student/join-requests', { code: joinCode });
+      setJoinCode('');
+      showToast('Join request sent to the teacher!');
+      loadJoinRequests();
+    } catch (err) {
+      showToast(err.message);
+    } finally {
+      setJoining(false);
+    }
+  };
+
+  return (
+    <div className="stack" style={{ maxWidth: 860, margin: '0 auto' }}>
+      <div className="page-head">
+        <div>
+          <h1>My Profile</h1>
+          <div className="muted">View and update your account details, password, and class sections.</div>
+        </div>
+      </div>
+
+      <div className="grid g2" style={{ alignItems: 'start' }}>
+        <form className="card stack" onSubmit={handleSaveProfile} noValidate>
+          <h2>Account &amp; Password</h2>
+          {errors.form && <div className="banner bad">{errors.form}</div>}
+
+          <div className="field">
+            <label>Username</label>
+            <input value={user.username} disabled />
+          </div>
+
+          <div className={`field ${errors.full_name ? 'bad' : ''}`}>
+            <label>Full Name</label>
+            <input value={fullName} onChange={(e) => setFullName(e.target.value)} required />
+            {errors.full_name && <div className="err">{errors.full_name}</div>}
+          </div>
+
+          <div className={`field ${errors.email ? 'bad' : ''}`}>
+            <label>Email</label>
+            <input type="email" value={email} onChange={(e) => setEmail(e.target.value)} required />
+            {errors.email && <div className="err">{errors.email}</div>}
+          </div>
+
+          <div style={{ borderTop: '1px solid var(--line)', paddingTop: 12 }}>
+            <h3 style={{ marginBottom: 8 }}>Change Password (optional)</h3>
+            <div className={`field ${errors.current_password ? 'bad' : ''}`}>
+              <label>Current Password</label>
+              <PasswordInput value={currentPassword} onChange={(e) => setCurrentPassword(e.target.value)} />
+              {errors.current_password && <div className="err">{errors.current_password}</div>}
+            </div>
+            <div className={`field ${errors.new_password ? 'bad' : ''}`}>
+              <label>New Password</label>
+              <PasswordInput value={newPassword} onChange={(e) => setNewPassword(e.target.value)} />
+              {errors.new_password && <div className="err">{errors.new_password}</div>}
+            </div>
+            <div className={`field ${errors.confirm_new_password ? 'bad' : ''}`}>
+              <label>Confirm New Password</label>
+              <PasswordInput value={confirmNewPassword} onChange={(e) => setConfirmNewPassword(e.target.value)} />
+              {errors.confirm_new_password && <div className="err">{errors.confirm_new_password}</div>}
+            </div>
+          </div>
+
+          <button type="submit" className="btn primary" disabled={saving}>
+            {saving ? <span className="spinner" /> : 'Save Changes'}
+          </button>
+        </form>
+
+        <div className="stack">
+          <div className="card stack">
+            <h2>My Class Sections</h2>
+            {user.classes && user.classes.length > 0 ? (
+              <div className="row" style={{ gap: 8 }}>
+                {user.classes.map((c) => (
+                  <span key={c.id} className="chip ok">
+                    {c.name}
+                  </span>
+                ))}
+              </div>
+            ) : (
+              <div className="muted small">Not enrolled in any class section yet.</div>
+            )}
+          </div>
+
+          <form className="card stack" onSubmit={handleJoinClass}>
+            <h2>Join Another Section</h2>
+            <div className="muted small">
+              Enter the 6-character join code provided by your teacher to send a join request.
+            </div>
+            <div className="row">
+              <input
+                value={joinCode}
+                onChange={(e) => setJoinCode(e.target.value.toUpperCase())}
+                placeholder="e.g. A1B2C3"
+                maxLength={10}
+                style={{ flex: 1, fontFamily: 'ui-monospace, monospace', letterSpacing: '0.08em' }}
+              />
+              <button type="submit" className="btn primary" disabled={joining || !joinCode.trim()}>
+                {joining ? <span className="spinner" /> : 'Request Join'}
+              </button>
+            </div>
+
+            {joinRequests.length > 0 && (
+              <div style={{ borderTop: '1px solid var(--line)', paddingTop: 10 }}>
+                <div className="small muted" style={{ marginBottom: 6 }}>
+                  <b>Your Join Requests</b>
+                </div>
+                {joinRequests.map((r) => (
+                  <div key={r.id} className="row small" style={{ justifyContent: 'space-between', padding: '4px 0' }}>
+                    <span>{r.class_name}</span>
+                    <span className={`chip ${r.status === 'approved' ? 'ok' : r.status === 'declined' ? 'bad' : 'warn'}`}>
+                      {r.status}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </form>
         </div>
       </div>
     </div>

@@ -1,9 +1,9 @@
 import React, { useState, useEffect } from 'react';
 import { useAuth } from '../context/AuthContext';
-import { get, patch, when, heatStyle } from '../api';
+import { get, post, patch, when, heatStyle } from '../api';
 import { MathText, SystemDisplay } from '../components/MathDisplay';
 import { CompetencyBar } from '../components/CompetencyBar';
-import { Drawer } from '../components/Modal';
+import { Drawer, Modal } from '../components/Modal';
 
 export function TeacherView({ activeSubTab = 'class-results' }) {
   const { taxonomy, showToast } = useAuth();
@@ -24,31 +24,39 @@ export function TeacherView({ activeSubTab = 'class-results' }) {
   const [compareData, setCompareData] = useState(null);
   const [compareLoading, setCompareLoading] = useState(false);
 
-  // Load teacher classes
-  useEffect(() => {
-    async function fetchClasses() {
-      try {
-        const res = await get('/api/teacher/classes');
-        const clsList = res.classes || [];
-        setClasses(clsList);
-        if (clsList.length > 0) {
-          setSelectedClassId(clsList[0].id);
-          const defaultAssessment =
-            clsList[0].assessments.find((a) => a.type === 'posttest') ||
-            clsList[0].assessments[0];
-          if (defaultAssessment) setSelectedAssessmentId(defaultAssessment.id);
+  // Class section modal & join requests
+  const [isClassModalOpen, setIsClassModalOpen] = useState(false);
+  const [joinRequests, setJoinRequests] = useState([]);
+  const [joinCode, setJoinCode] = useState('');
 
-          const pre = clsList[0].assessments.find((a) => a.type === 'pretest');
-          const post = clsList[0].assessments.find((a) => a.type === 'posttest');
-          if (pre) setPreId(pre.id);
-          if (post) setPostId(post.id);
+  // Load teacher classes
+  const fetchClasses = async (selectId) => {
+    try {
+      const res = await get('/api/teacher/classes');
+      const clsList = res.classes || [];
+      setClasses(clsList);
+      if (clsList.length > 0) {
+        const target = (selectId && clsList.find((c) => c.id === selectId)) || clsList.find((c) => c.id === selectedClassId) || clsList[0];
+        setSelectedClassId(target.id);
+        if (!selectedAssessmentId || selectId) {
+          const defaultAssessment =
+            target.assessments.find((a) => a.type === 'posttest') ||
+            target.assessments[0];
+          setSelectedAssessmentId(defaultAssessment ? defaultAssessment.id : '');
         }
-      } catch (err) {
-        console.error(err);
-      } finally {
-        setLoading(false);
+        const pre = target.assessments.find((a) => a.type === 'pretest');
+        const postAss = target.assessments.find((a) => a.type === 'posttest');
+        if (pre && !preId) setPreId(pre.id);
+        if (postAss && !postId) setPostId(postAss.id);
       }
+    } catch (err) {
+      console.error(err);
+    } finally {
+      setLoading(false);
     }
+  };
+
+  useEffect(() => {
     fetchClasses();
   }, []);
 
@@ -68,10 +76,43 @@ export function TeacherView({ activeSubTab = 'class-results' }) {
     }
   };
 
+  const loadJoinRequests = async (clsId = selectedClassId) => {
+    if (!clsId) return;
+    try {
+      const res = await get(`/api/teacher/classes/${clsId}/join-requests`);
+      setJoinRequests(res.requests || []);
+      setJoinCode(res.join_code || '');
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleRespondJoin = async (reqId, action) => {
+    try {
+      await patch(`/api/teacher/join-requests/${reqId}`, { action });
+      showToast(action === 'approve' ? 'Student added to class.' : 'Join request declined.');
+      loadJoinRequests();
+      loadClassResults();
+      fetchClasses();
+    } catch (err) {
+      showToast(err.message);
+    }
+  };
+
   useEffect(() => {
     if (activeSubTab === 'class-results') {
       loadClassResults();
+      loadJoinRequests();
     }
+  }, [selectedClassId, selectedAssessmentId, activeSubTab]);
+
+  useEffect(() => {
+    if (activeSubTab !== 'class-results') return;
+    const onFocus = () => {
+      loadClassResults();
+    };
+    window.addEventListener('focus', onFocus);
+    return () => window.removeEventListener('focus', onFocus);
   }, [selectedClassId, selectedAssessmentId, activeSubTab]);
 
   // Load student detail drawer
@@ -137,9 +178,23 @@ export function TeacherView({ activeSubTab = 'class-results' }) {
 
   if (classes.length === 0) {
     return (
-      <div className="card empty">
-        You have no assigned classes yet. Ask the Administrator to assign you to a section.
-      </div>
+      <>
+        <div className="card empty stack" style={{ alignItems: 'center' }}>
+          <div>You have no assigned classes yet. Create a class section or ask the Administrator to assign you to one.</div>
+          <button className="btn primary" onClick={() => setIsClassModalOpen(true)}>
+            New Class Section
+          </button>
+        </div>
+        <TeacherClassModal
+          isOpen={isClassModalOpen}
+          onClose={() => setIsClassModalOpen(false)}
+          onSaved={(created) => {
+            setIsClassModalOpen(false);
+            showToast('Class section created.');
+            fetchClasses(created.id);
+          }}
+        />
+      </>
     );
   }
 
@@ -151,7 +206,28 @@ export function TeacherView({ activeSubTab = 'class-results' }) {
           <div className="page-head">
             <div className="grow">
               <h1>Class Results</h1>
-              <div className="muted">Where is the class strong, and where are the learning gaps?</div>
+              <div className="muted">
+                Where is the class strong, and where are the learning gaps?
+                {(joinCode || currentClass?.join_code) && (
+                  <>
+                    {' '}• Join Code:{' '}
+                    <code style={{ fontWeight: 700, padding: '2px 6px', borderRadius: 6, background: 'var(--primary-soft)', color: 'var(--primary)' }}>
+                      {joinCode || currentClass?.join_code}
+                    </code>{' '}
+                    <button
+                      type="button"
+                      className="btn sm"
+                      style={{ padding: '2px 8px', fontSize: '0.78rem' }}
+                      onClick={() => {
+                        navigator.clipboard?.writeText(joinCode || currentClass?.join_code || '');
+                        showToast('Join code copied!');
+                      }}
+                    >
+                      Copy
+                    </button>
+                  </>
+                )}
+              </div>
             </div>
             <div>
               <label htmlFor="teacher-cls">Class</label>
@@ -187,7 +263,63 @@ export function TeacherView({ activeSubTab = 'class-results' }) {
                 ))}
               </select>
             </div>
+            <button
+              type="button"
+              className="btn"
+              onClick={() => {
+                fetchClasses();
+                loadClassResults();
+              }}
+            >
+              Refresh
+            </button>
+            <button
+              type="button"
+              className="btn"
+              onClick={() => setIsClassModalOpen(true)}
+            >
+              New Section
+            </button>
           </div>
+
+          {joinRequests.filter((r) => r.status === 'pending').length > 0 && (
+            <div className="card stack">
+              <h3>
+                Pending Class Join Requests{' '}
+                <span className="chip warn">{joinRequests.filter((r) => r.status === 'pending').length}</span>
+              </h3>
+              {joinRequests
+                .filter((r) => r.status === 'pending')
+                .map((r) => (
+                  <div
+                    key={r.id}
+                    className="row"
+                    style={{ justifyContent: 'space-between', padding: '8px 0', borderTop: '1px solid var(--line)' }}
+                  >
+                    <div>
+                      <b>{r.student_name}</b>{' '}
+                      <span className="muted small">(@{r.student_username})</span>
+                    </div>
+                    <div className="row" style={{ gap: 6 }}>
+                      <button
+                        type="button"
+                        className="btn sm ok"
+                        onClick={() => handleRespondJoin(r.id, 'approve')}
+                      >
+                        Approve
+                      </button>
+                      <button
+                        type="button"
+                        className="btn sm danger"
+                        onClick={() => handleRespondJoin(r.id, 'decline')}
+                      >
+                        Decline
+                      </button>
+                    </div>
+                  </div>
+                ))}
+            </div>
+          )}
 
           {loading ? (
             <div className="empty">
@@ -617,6 +749,17 @@ export function TeacherView({ activeSubTab = 'class-results' }) {
         </>
       )}
 
+      {/* ---------------- CLASS SECTION MODAL ---------------- */}
+      <TeacherClassModal
+        isOpen={isClassModalOpen}
+        onClose={() => setIsClassModalOpen(false)}
+        onSaved={(created) => {
+          setIsClassModalOpen(false);
+          showToast('Class section created.');
+          fetchClasses(created.id);
+        }}
+      />
+
       {/* ---------------- STUDENT REVIEW DRAWER ---------------- */}
       <Drawer isOpen={Boolean(reviewStudentId)} onClose={() => setReviewStudentId(null)}>
         {drawerLoading || !drawerData ? (
@@ -646,7 +789,7 @@ function StudentReviewDrawerContent({ data, taxonomy, onClose, onReload, showToa
   const [recTexts, setRecTexts] = useState({});
   const [busy, setBusy] = useState(false);
 
-  const { student, attempt, competencies, flags, recommendations, history } = data;
+  const { student, attempt, competencies, flags, review = [], recommendations, history } = data;
 
   const handleConfirmFlag = async (flagId) => {
     setBusy(true);
@@ -955,6 +1098,50 @@ function StudentReviewDrawerContent({ data, taxonomy, onClose, onReload, showToa
         })
       )}
 
+      <h3 style={{ margin: '22px 0 0' }}>
+        All Questions <span className="muted small">({review.length})</span>
+      </h3>
+      <div className="small muted">
+        Full response breakdown including unanswered items.
+      </div>
+
+      {review.length === 0 ? (
+        <div className="card empty">No question responses recorded.</div>
+      ) : (
+        <div className="stack" style={{ marginTop: 10 }}>
+          {review.map((q) => (
+            <div
+              key={q.item_id}
+              className={`review-item ${q.is_correct ? 'right' : 'wrong'}`}
+              style={{ background: 'var(--card)' }}
+            >
+              <div className="row" style={{ justifyContent: 'space-between' }}>
+                <b>Question {q.position}</b>
+                <span className={`chip ${q.is_correct ? 'ok' : q.unanswered ? 'warn' : 'bad'}`}>
+                  {q.is_correct ? 'Correct' : q.unanswered ? 'Not answered' : 'Incorrect'}
+                </span>
+              </div>
+              <div className="small" style={{ marginTop: 6 }}>
+                {q.stem}
+              </div>
+              <SystemDisplay lines={q.system} />
+              <div className="small" style={{ marginTop: 6 }}>
+                Student answer:{' '}
+                <span className={q.unanswered ? 'muted' : ''}>
+                  {q.unanswered ? 'No answer provided' : <MathText className="bold">{q.chosen}</MathText>}
+                </span>
+                {!q.is_correct && (
+                  <>
+                    {' '}• Correct answer:{' '}
+                    <MathText className="bold">{q.correct_answer}</MathText>
+                  </>
+                )}
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+
       {history.length > 0 && (
         <div style={{ marginTop: 22 }}>
           <h3>Your Review Audit Trail</h3>
@@ -1042,5 +1229,76 @@ function ComparisonSvgChart({ students }) {
         );
       })}
     </svg>
+  );
+}
+
+function TeacherClassModal({ isOpen, onClose, onSaved }) {
+  const [name, setName] = useState('');
+  const [schoolYear, setSchoolYear] = useState('2026-2027');
+  const [errors, setErrors] = useState({});
+  const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    if (isOpen) {
+      setName('');
+      setSchoolYear('2026-2027');
+      setErrors({});
+    }
+  }, [isOpen]);
+
+  const handleSubmit = async (e) => {
+    e.preventDefault();
+    setErrors({});
+    setSaving(true);
+    try {
+      const res = await post('/api/classes', {
+        name,
+        grade_level: 8,
+        school_year: schoolYear,
+      });
+      onSaved(res.class);
+    } catch (err) {
+      if (err.details) setErrors(err.details);
+      else setErrors({ form: err.message });
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <Modal isOpen={isOpen} onClose={onClose} title="New Class Section">
+      <form className="stack" onSubmit={handleSubmit} noValidate>
+        {errors.form && <div className="banner bad">{errors.form}</div>}
+
+        <div className={`field ${errors.name ? 'bad' : ''}`}>
+          <label>Section Name</label>
+          <input
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            placeholder="e.g. Grade 8 - St. Mark"
+            required
+          />
+          {errors.name && <div className="err">{errors.name}</div>}
+        </div>
+
+        <div className="field">
+          <label>School Year</label>
+          <input
+            value={schoolYear}
+            onChange={(e) => setSchoolYear(e.target.value)}
+            placeholder="2026-2027"
+          />
+        </div>
+
+        <div className="row" style={{ justifyContent: 'flex-end', marginTop: 12 }}>
+          <button type="button" className="btn" onClick={onClose}>
+            Cancel
+          </button>
+          <button type="submit" className="btn primary" disabled={saving}>
+            {saving ? <span className="spinner" /> : 'Create Section'}
+          </button>
+        </div>
+      </form>
+    </Modal>
   );
 }

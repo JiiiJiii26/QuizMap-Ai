@@ -83,15 +83,24 @@ async function loadFromSupabase() {
   TABLES.forEach((t, idx) => {
     next[t] = (tableResults[idx] || []).map((r) => coerceRow(t, r));
   });
-  const aiRow = (settingsRows || []).find((r) => r.key === 'aiMode');
-  if (aiRow) next.settings.aiMode = aiRow.value;
+  for (const row of settingsRows || []) {
+    if (row.key === 'aiMode') {
+      next.settings.aiMode = row.value;
+    } else {
+      try {
+        next.settings[row.key] = JSON.parse(row.value);
+      } catch {
+        next.settings[row.key] = row.value;
+      }
+    }
+  }
   data = next;
   lastSyncAt = Date.now();
   return data.users.length > 0;
 }
 
 /** Reload from Supabase when cache is older than maxAgeMs so multiple servers stay in sync. */
-async function syncIfStale(maxAgeMs = 2000) {
+async function syncIfStale(maxAgeMs = 500) {
   if (!useSupabase() || batching) return;
   if (Date.now() - lastSyncAt < maxAgeMs) return;
   if (syncPromise) return syncPromise;
@@ -149,6 +158,22 @@ function save() {
     enqueue(() =>
       sbFetch('POST', 'app_settings?on_conflict=key', {
         body: { key: 'aiMode', value: data.settings.aiMode },
+        prefer: 'resolution=merge-duplicates,return=minimal',
+      })
+    );
+    return;
+  }
+  saveFile();
+}
+
+function saveSetting(key, value) {
+  data.settings[key] = value;
+  if (batching) return;
+  if (useSupabase()) {
+    const str = typeof value === 'string' ? value : JSON.stringify(value);
+    enqueue(() =>
+      sbFetch('POST', 'app_settings?on_conflict=key', {
+        body: { key, value: str },
         prefer: 'resolution=merge-duplicates,return=minimal',
       })
     );
@@ -239,7 +264,7 @@ function repo(name) {
 const settings = () => data.settings;
 
 module.exports = {
-  load, save, reset, batch, flush, syncIfStale, settings, repo, useSupabase,
+  load, save, saveSetting, reset, batch, flush, syncIfStale, settings, repo, useSupabase,
   users: repo('users'), classes: repo('classes'), enrollments: repo('class_enrollments'),
   competencies: repo('competencies'), taxonomy: repo('taxonomy'), assessments: repo('assessments'),
   items: repo('assessment_items'), attempts: repo('student_attempts'), responses: repo('student_responses'),
