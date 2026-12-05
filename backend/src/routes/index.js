@@ -62,6 +62,7 @@ route('POST', '/api/admin/users/:id/reset-password', auth('admin'), (ctx) => use
 route('GET', '/api/admin/audit', auth('admin'), () => ({
   logs: db.audit.all().slice(-300).reverse().map(audit.describe),
 }));
+route('POST', '/api/classes', auth('teacher', 'admin'), (ctx) => users.createClass(ctx.user, ctx.body));
 route('GET', '/api/admin/system', auth('admin'), () => ({
   ai: ai.status(),
   counts: { users: db.users.all().length, attempts: db.attempts.all().length, flags: db.flags.all().length, audit: db.audit.all().length },
@@ -88,9 +89,16 @@ route('POST', '/api/assessments/:id/start', auth('student'), (ctx) => assessment
 route('POST', '/api/attempts/:id/submit', auth('student'), (ctx) => assessment.submit(ctx.user, ctx.params.id, ctx.body.answers));
 route('GET', '/api/student/attempts/:id', auth('student'), (ctx) => assessment.resultFor(ctx.user, ctx.params.id));
 route('GET', '/api/student/profile', auth('student'), (ctx) => assessment.profile(ctx.user));
+route('GET', '/api/student/join-requests', auth('student'), (ctx) => ({ requests: users.listStudentJoinRequests(ctx.user) }));
+route('POST', '/api/student/join-requests', auth('student'), (ctx) => users.requestJoinClass(ctx.user, ctx.body.code));
 
 // ---------- Module 2: teacher ----------
 route('GET', '/api/teacher/classes', auth('teacher'), (ctx) => ({ classes: analytics.teacherClasses(ctx.user) }));
+route('GET', '/api/teacher/classes/:id/join-requests', auth('teacher'), (ctx) => ({
+  requests: users.listClassJoinRequests(ctx.user, ctx.params.id),
+  join_code: users.getClassCode(ctx.params.id),
+}));
+route('PATCH', '/api/teacher/join-requests/:id', auth('teacher'), (ctx) => users.respondJoinRequest(ctx.user, ctx.params.id, ctx.body.action));
 route('GET', '/api/teacher/classes/:id/results', auth('teacher'), (ctx) => analytics.classResults(ctx.user, ctx.params.id, ctx.query.assessmentId));
 route('GET', '/api/teacher/classes/:id/students/:sid', auth('teacher'), (ctx) => analytics.studentDetail(ctx.user, ctx.params.id, ctx.params.sid, ctx.query.assessmentId));
 route('PATCH', '/api/teacher/flags/:id', auth('teacher'), (ctx) => ({ flag: review.reviewFlag(ctx.user, ctx.params.id, ctx.body) }));
@@ -114,3 +122,4 @@ route('PUT', '/api/items/:id', auth('teacher', 'admin'), (ctx) => ({ item: conte
 route('DELETE', '/api/items/:id', auth('teacher', 'admin'), (ctx) => content.deleteItem(ctx.user, ctx.params.id));
 route('POST', '/api/assessments', auth('teacher', 'admin'), (ctx) => ({ assessment: content.createAssessment(ctx.user, ctx.body) }));
 route('PATCH', '/api/assessments/:id/status', auth('teacher', 'admin'), (ctx) => ({ assessment: content.setAssessmentOpen(ctx.user, ctx.params.id, ctx.body.is_open) }));
+route('PATCH', '/api/assessments/:id/results-visibility', auth('teacher', 'admin'), (ctx) => ({ assessment: content.setAssessmentResultsVisible(ctx.user, ctx.params.id, ctx.body.show_results) }));

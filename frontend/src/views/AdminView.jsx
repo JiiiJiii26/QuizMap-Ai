@@ -128,8 +128,8 @@ export function AdminView({ activeSubTab = 'users' }) {
 
   const filteredUsers = users.filter((u) => {
     const matchesRole = !roleFilter || u.role === roleFilter;
-    const status = !u.is_active ? 'deactivated' : u.locked ? 'locked' : 'active';
-    const matchesStatus = !statusFilter || status === statusFilter;
+    const userStatus = !u.is_active ? 'deactivated' : u.locked ? 'locked' : 'active';
+    const matchesStatus = !statusFilter || userStatus === statusFilter;
     const term = searchQuery.toLowerCase();
     const matchesSearch =
       !searchQuery ||
@@ -347,7 +347,7 @@ export function AdminView({ activeSubTab = 'users' }) {
                             )}
                           </td>
                           <td className="small">{l.target || '—'}</td>
-                          <td className="small muted">{l.detail || '—'}</td>
+                          <td className="small muted">{formatAuditDetails(l)}</td>
                           <td className="small muted">{l.ip || '—'}</td>
                         </tr>
                       );
@@ -660,4 +660,18 @@ function UserFormModal({ isOpen, user, classes, onClose, onSaved }) {
       </form>
     </Modal>
   );
+}
+
+function formatAuditDetails(log) {
+  const parts = [];
+  if (log.target_label) parts.push(log.target_label);
+  const d = log.details;
+  if (d && typeof d === 'object' && !Array.isArray(d)) {
+    for (const [k, v] of Object.entries(d)) {
+      if (v === null || v === undefined || v === '') continue;
+      const val = Array.isArray(v) ? v.join(', ') : String(v);
+      parts.push(`${k.replace(/_/g, ' ')}: ${val}`);
+    }
+  }
+  return parts.length > 0 ? parts.join(' · ') : '—';
 }

@@ -56,11 +56,14 @@ function assignUserClass(user, classId) {
 
 function publicUser(u) {
   if (!u) return null;
-  const enr = db.enrollments.find((e) => e.student_id === u.id);
-  const cls = enr ? db.classes.get(enr.class_id) : db.classes.find((c) => c.teacher_id === u.id);
+  const studentClasses = db.enrollments.filter((e) => e.student_id === u.id).map((e) => db.classes.get(e.class_id)).filter(Boolean);
+  const teacherClasses = db.classes.filter((c) => c.teacher_id === u.id);
+  const allClasses = u.role === 'student' ? studentClasses : u.role === 'teacher' ? teacherClasses : [];
+  const cls = allClasses[0] || null;
   return {
     id: u.id, full_name: u.full_name, username: u.username, email: u.email, role: u.role,
     is_active: u.is_active, class_id: cls ? cls.id : null, class_name: cls ? cls.name : null,
+    classes: allClasses.map((c) => ({ id: c.id, name: c.name })),
     locked: !!(u.locked_until && new Date(u.locked_until) > new Date()),
     must_change_password: !!u.must_change_password,
   };
@@ -105,13 +108,14 @@ async function login({ username, password, ip }) {
 
 const tokenFor = (user) => signToken({ sub: user.id, role: user.role, tv: user.token_version || 0 }, config.jwtSecret, config.tokenTtlSec);
 
-/** Public student self-registration: always assigns role 'student'. */
-async function register({ full_name, username, email, password, class_id, ip }) {
+/** Public self-registration: allows 'student' or 'teacher' (never 'admin'). */
+async function register({ full_name, username, email, password, role, class_id, ip }) {
+  const assignedRole = role === 'teacher' ? 'teacher' : 'student';
   const f = validateUserFields({ full_name, username, email, password }, { requirePassword: true });
   assertUniqueUser(f.username, f.email);
 
   const classes = db.classes.all();
-  const chosenClassId = class_id || (classes[0] && classes[0].id) || null;
+  const chosenClassId = assignedRole === 'student' ? (class_id || (classes[0] && classes[0].id) || null) : null;
   if (chosenClassId && !db.classes.get(chosenClassId)) {
     throw new HttpError(400, 'Please fix the highlighted fields.', { class_id: 'Choose a valid class.' });
   }
@@ -120,7 +124,7 @@ async function register({ full_name, username, email, password, class_id, ip }) 
     full_name: f.full_name,
     username: f.username,
     email: f.email,
-    role: 'student',
+    role: assignedRole,
     password_hash: await hashPassword(f.password),
     is_active: true,
     failed_attempts: 0,
@@ -130,7 +134,7 @@ async function register({ full_name, username, email, password, class_id, ip }) 
     created_at: new Date().toISOString(),
   });
   if (chosenClassId) assignUserClass(user, chosenClassId);
-  audit.log('user_registered', { userId: user.id, targetId: user.id, details: { username: f.username, class_id: chosenClassId }, ip });
+  audit.log('user_registered', { userId: user.id, targetId: user.id, details: { username: f.username, role: assignedRole, class_id: chosenClassId }, ip });
   return { token: tokenFor(user), user: publicUser(user) };
 }
 
@@ -167,7 +171,7 @@ async function changePassword(user, { current_password, new_password }, ip) {
 }
 
 /** Self-service: edit own name and email. Username, role and class stay admin-managed. */
-function updateProfile(user, body) {
+function updateProfile(user, body = {}) {
   const f = validateUserFields({ full_name: body.full_name, email: body.email }, { partial: true });
   if (!Object.keys(f).length) throw new HttpError(400, 'Nothing to update.');
   if (f.email) assertUniqueUser(user.username, f.email, user.id);

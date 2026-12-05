@@ -7,6 +7,7 @@ import { TeacherView } from './views/TeacherView';
 import { AdminView } from './views/AdminView';
 import { ItemBankView } from './views/ItemBankView';
 import { ForcePasswordChange } from './components/AccountModal';
+import { GraphingCalculator } from './components/GraphingCalculator';
 
 export function App() {
   const { user, loading } = useAuth();
@@ -38,8 +39,12 @@ export function App() {
   if (user.must_change_password) return <ForcePasswordChange />;
 
   const renderContent = () => {
+    if (currentTab === 'graph') {
+      return <GraphingCalculator />;
+    }
+
     if (user.role === 'student') {
-      return <StudentView />;
+      return <StudentView activeSubTab={currentTab} />;
     }
 
     if (user.role === 'teacher') {
