@@ -1,4 +1,4 @@
-// Controllers (SDD "Route Handlers"). Thin: authenticate, authorize, call a service.
+﻿// Controllers (SDD "Route Handlers"). Thin: authenticate, authorize, call a service.
 const db = require('../db');
 const config = require('../config');
 const { route, auth, rateLimitLogin, HttpError } = require('../http');
@@ -62,7 +62,7 @@ route('POST', '/api/admin/users/:id/reset-password', auth('admin'), (ctx) => use
 route('GET', '/api/admin/audit', auth('admin'), () => ({
   logs: db.audit.all().slice(-300).reverse().map(audit.describe),
 }));
-route('POST', '/api/classes', auth('teacher', 'admin'), (ctx) => users.createClass(ctx.user, ctx.body));
+// POST /api/classes is handled by classesSvc.create above
 route('GET', '/api/admin/system', auth('admin'), () => ({
   ai: ai.status(),
   counts: { users: db.users.all().length, attempts: db.attempts.all().length, flags: db.flags.all().length, audit: db.audit.all().length },

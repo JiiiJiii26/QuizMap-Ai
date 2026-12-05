@@ -1,4 +1,4 @@
-// ClassService: create class sections (Admin for any teacher, Teacher for themselves).
+﻿// ClassService: create class sections (Admin for any teacher, Teacher for themselves).
 const db = require('../db');
 const audit = require('./audit');
 const { HttpError } = require('../http');

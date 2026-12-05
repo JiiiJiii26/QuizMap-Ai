@@ -1,4 +1,4 @@
-// ItemManagementService + CompetencyService (SDD 3.1): item bank CRUD with validation.
+﻿// ItemManagementService + CompetencyService (SDD 3.1): item bank CRUD with validation.
 const db = require('../db');
 const audit = require('./audit');
 const { HttpError } = require('../http');
@@ -79,7 +79,7 @@ const ITEM_TYPES = ['multiple_choice', 'true_false', 'fill_blank'];
 
 function validate(p) {
   const errors = {};
-  const itemType = p.item_type || 'multiple_choice';
+  const itemType = p.item_type || p.type || 'multiple_choice';
   if (!ITEM_TYPES.includes(itemType)) errors.item_type = 'Choose a valid question type.';
   const stem = typeof p.stem === 'string' ? p.stem.trim() : '';
   if (stem.length < 10 || stem.length > 400) errors.stem = 'Write the question (10-400 characters).';
@@ -93,7 +93,11 @@ function validate(p) {
   let options = [];
 
   if (itemType === 'fill_blank') {
-    const ans = typeof p.correct_answer === 'string' ? p.correct_answer.trim() : '';
+    let ans = typeof p.correct_answer === 'string' ? p.correct_answer.trim() : '';
+    if (!ans && Array.isArray(p.options)) {
+      const correct = p.options.filter((o) => o && o.correct && typeof o.text === 'string');
+      if (correct.length > 0) ans = correct[0].text.trim();
+    }
     if (ans.length < 1 || ans.length > 120) errors.correct_answer = 'Enter the expected answer (1-120 characters).';
     options = [{ id: '__fib__', text: ans, correct: true, item_type: 'fill_blank' }];
   } else {
@@ -103,6 +107,8 @@ function validate(p) {
     const maxOpts = itemType === 'true_false' ? 2 : 5;
     if (opts.length < minOpts || opts.length > maxOpts) {
       errors.options = itemType === 'true_false' ? 'Provide True and False options.' : 'Provide 3-5 answer options.';
+    } else if (itemType === 'true_false' && opts.map((o) => o.text.toLowerCase()).sort().join(',') !== 'false,true') {
+      errors.options = 'True/false items need exactly the options True and False.';
     } else if (opts.filter((o) => o.correct).length !== 1) errors.options = 'Mark exactly one option as correct.';
     else if (new Set(opts.map((o) => o.text)).size !== opts.length) errors.options = 'Options must be different from each other.';
     else if (opts.some((o) => o.correct && o.code)) errors.options = 'The correct answer cannot carry a misconception tag.';

@@ -1,4 +1,4 @@
-// Student side of UC-2.1 Take Assessment (SDD 2.1).
+﻿// Student side of UC-2.1 Take Assessment (SDD 2.1).
 // Order inside submit(): score -> save -> diagnose -> recommend -> RESPOND -> (async) AI enrichment.
 // The student's result never depends on the AI service (SRS Reliability).
 const db = require('../db');
@@ -57,7 +57,7 @@ function start(student, assessmentId) {
     attempt_id: attempt.id, started_at: attempt.started_at,
     assessment: { id: a.id, title: a.title, type: a.type, instructions: a.instructions },
     items: items.map((i) => ({
-      id: i.id, position: i.position, item_type: i.item_type || 'multiple_choice', stem: i.stem, system: i.system,
+      id: i.id, position: i.position, type: i.item_type || 'multiple_choice', item_type: i.item_type || 'multiple_choice', stem: i.stem, system: i.system,
       options: isFillBlankItem(i) ? [] : (i.options || []).map((o) => ({ id: o.id, text: o.text })),
     })),
   };
@@ -147,7 +147,7 @@ function resultFor(student, attemptId) {
     const tax = flag && db.taxonomy.find((t) => t.code === flag.category);
     const visible = flag && flag.status !== 'overridden';           // teacher override hides the flag from the student
     return {
-      item_id: i.id, position: i.position, item_type: i.item_type || 'multiple_choice', stem: i.stem, system: i.system,
+      item_id: i.id, position: i.position, type: i.item_type || 'multiple_choice', item_type: i.item_type || 'multiple_choice', stem: i.stem, system: i.system,
       chosen: chosenText, correct_answer: correctText, is_correct: !!r?.is_correct,
       hint: !r?.is_correct ? (tax ? tax.hint : 'Check your work by substituting your answer into the equations.') : null,
       ai_explanation: visible && flag.ai_status === 'ai' ? flag.ai_explanation : null,
