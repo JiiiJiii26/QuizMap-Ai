@@ -1,4 +1,4 @@
-// End-to-end checks of SRS/SDD rules against a real server process with a throwaway database.
+﻿// End-to-end checks of SRS/SDD rules against a real server process with a throwaway database.
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { spawn } = require('node:child_process');
@@ -416,12 +416,12 @@ test('bugfixes: full_name rejects numbers, class section creation, TF/FIB items,
   // Teacher & Admin can create class sections
   const teacher = await as('teacher1', 'teacher123');
   const teacherUser = (await teacher.get('/api/auth/me')).body.user;
-  const tCls = await teacher.post('/api/classes', { name: 'Grade 8 - St. Mark', school_year: '2026-2027' });
+  const tCls = await teacher.post('/api/classes', { name: 'Grade 8 - St. Andrew', school_year: '2026-2027' });
   assert.equal(tCls.status, 200);
   assert.equal(tCls.body.class.teacher_id, teacherUser.id);
 
   const admin = await as('admin', 'admin123');
-  const aCls = await admin.post('/api/classes', { name: 'Grade 8 - St. John', teacher_id: teacherUser.id });
+  const aCls = await admin.post('/api/classes', { name: 'Grade 8 - St. Jude', teacher_id: teacherUser.id });
   assert.equal(aCls.status, 200);
 
   // True/False & Fill-in-the-Blank items + unanswered questions in teacher review
