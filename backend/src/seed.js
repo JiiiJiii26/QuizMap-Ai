@@ -43,7 +43,7 @@ async function seed() {
 
     const mkUser = (full_name, username, role, h) => db.users.insert({
       full_name, username, email: `${username}@demo.school.ph`, role, password_hash: h,
-      is_active: true, failed_attempts: 0, locked_until: null, created_at: iso(now - 30 * 864e5),
+      is_active: true, failed_attempts: 0, locked_until: null, must_change_password: false, token_version: 0, created_at: iso(now - 30 * 864e5),
     });
     mkUser('System Administrator', 'admin', 'admin', hash.admin);
     const t1 = mkUser('Ms. Elena Reyes', 'teacher1', 'teacher', hash.teacher);
@@ -69,7 +69,7 @@ async function seed() {
         const r = rng(idx * 97 + title.length);
         for (let i = opts.length - 1; i > 0; i--) { const j = Math.floor(r() * (i + 1)); [opts[i], opts[j]] = [opts[j], opts[i]]; }
         db.items.insert({
-          assessment_id: a.id, position: idx + 1, competency_id: comp(it.competency), stem: it.stem, system: it.system, points: 1,
+          assessment_id: a.id, position: idx + 1, competency_id: comp(it.competency), stem: it.stem, system: it.system, points: 1, type: 'multiple_choice',
           options: opts.map((o, k) => ({ id: 'ABCD'[k], ...o })),
         });
       });

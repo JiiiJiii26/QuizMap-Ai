@@ -8,6 +8,7 @@ const ai = require('./ai');
 const { HttpError } = require('../http');
 const { scoreAttempt } = require('./scoring');
 const { diagnose } = require('./diagnostic');
+const { typeOf } = require('./answers');
 const recommendations = require('./recommendations');
 
 const itemsOf = (assessmentId) => db.items.filter((i) => i.assessment_id === assessmentId).sort((a, b) => a.position - b.position);
@@ -49,8 +50,9 @@ function start(student, assessmentId) {
     attempt_id: attempt.id, started_at: attempt.started_at,
     assessment: { id: a.id, title: a.title, type: a.type, instructions: a.instructions },
     items: items.map((i) => ({
-      id: i.id, position: i.position, stem: i.stem, system: i.system,
-      options: i.options.map((o) => ({ id: o.id, text: o.text })),
+      id: i.id, position: i.position, stem: i.stem, system: i.system, type: typeOf(i),
+      // fill-in-the-blank: never send the accepted answers to the browser
+      options: typeOf(i) === 'fill_blank' ? [] : i.options.map((o) => ({ id: o.id, text: o.text })),
     })),
   };
 }
@@ -89,9 +91,12 @@ function submit(student, attemptId, answers) {
   if (!answers || typeof answers !== 'object' || Array.isArray(answers)) throw new HttpError(400, 'answers must be an object.');
   const items = itemsOf(attempt.assessment_id);
   const clean = {};
-  for (const [iid, oid] of Object.entries(answers)) {
+  for (const [iid, val] of Object.entries(answers)) {
     const item = items.find((i) => i.id === iid);
-    if (item && item.options.some((o) => o.id === oid)) clean[iid] = oid;
+    if (!item) continue;
+    if (typeOf(item) === 'fill_blank') {
+      if (typeof val === 'string' && val.trim()) clean[iid] = val.trim().slice(0, 100);
+    } else if (item.options.some((o) => o.id === val)) clean[iid] = val;
   }
   const { flagIds } = finalize(attempt, clean);
   ai.enrichFlags(flagIds).catch(() => {}); // fire and forget: never blocks the student
@@ -118,13 +123,14 @@ function resultFor(student, attemptId) {
 
   const review = items.map((i) => {
     const r = responses.find((x) => x.item_id === i.id);
-    const chosen = i.options.find((o) => o.id === r?.selected_option_id);
+    const fill = typeOf(i) === 'fill_blank';
+    const chosen = fill ? (r?.answer_text ? { text: r.answer_text } : null) : i.options.find((o) => o.id === r?.selected_option_id);
     const flag = flags.find((f) => f.item_id === i.id);
     const tax = flag && db.taxonomy.find((t) => t.code === flag.category);
     const visible = flag && flag.status !== 'overridden';           // teacher override hides the flag from the student
     return {
-      item_id: i.id, position: i.position, stem: i.stem, system: i.system,
-      chosen: chosen ? chosen.text : null, correct_answer: i.options.find((o) => o.correct).text, is_correct: !!r?.is_correct,
+      item_id: i.id, position: i.position, stem: i.stem, system: i.system, type: typeOf(i),
+      chosen: chosen ? chosen.text : null, correct_answer: i.options.find((o) => o.correct).text, accepted_answers: fill ? i.options.filter((o) => o.correct).map((o) => o.text) : undefined, is_correct: !!r?.is_correct,
       hint: !r?.is_correct ? (tax ? tax.hint : 'Check your work by substituting your answer into the equations.') : null,
       ai_explanation: visible && flag.ai_status === 'ai' ? flag.ai_explanation : null,
       confirmed_misconception: flag && flag.status === 'confirmed' ? tax.label : null,

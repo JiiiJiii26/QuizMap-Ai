@@ -4,6 +4,10 @@ import { get, post, put, patch, del } from '../api';
 import { MathText, SystemDisplay } from '../components/MathDisplay';
 import { Modal } from '../components/Modal';
 
+const TYPE_LABEL = { multiple_choice: 'Multiple choice', true_false: 'True / False', fill_blank: 'Fill in the blank' };
+// Many classes have an assessment with the same title (e.g. "Pre-test"), so always show the class (and type) too.
+const asmLabel = (a) => `${a.title}${a.class_name ? ` — ${a.class_name}` : ''}`;
+
 export function ItemBankView() {
   const { competencies, taxonomy, showToast } = useAuth();
   const [items, setItems] = useState([]);
@@ -107,7 +111,7 @@ export function ItemBankView() {
             <option value="">All Assessments</option>
             {assessments.map((a) => (
               <option key={a.id} value={a.id}>
-                {a.title}
+                {asmLabel(a)}
               </option>
             ))}
           </select>
@@ -165,9 +169,12 @@ export function ItemBankView() {
           {items.map((i) => (
             <div key={i.id} className="card">
               <div className="row" style={{ justifyContent: 'space-between' }}>
-                <span className="chip">{i.competency_short}</span>
+                <span>
+                  <span className="chip">{i.competency_short}</span>{' '}
+                  <span className="chip gray">{TYPE_LABEL[i.type] || TYPE_LABEL.multiple_choice}</span>
+                </span>
                 <span className="small muted">
-                  {i.assessment_title.replace(/^.*?:\s*/, '')} • Q{i.position}
+                  {i.assessment_title}{i.class_name ? ` — ${i.class_name}` : ''} • Q{i.position}
                 </span>
               </div>
 
@@ -175,6 +182,7 @@ export function ItemBankView() {
               <SystemDisplay lines={i.system} />
 
               <div style={{ marginTop: 8 }}>
+                {i.type === 'fill_blank' && <div className="small muted">Accepted answers (typed by the student):</div>}
                 {i.options.map((o) => {
                   const tag = taxonomy.find((t) => t.code === o.misconception_code);
                   return (
@@ -183,7 +191,7 @@ export function ItemBankView() {
                       className="small row"
                       style={{ gap: 8, margin: '4px 0', alignItems: 'center' }}
                     >
-                      <b>{o.id}</b>
+                      {i.type !== 'fill_blank' && <b>{o.id}</b>}
                       <MathText>{o.text}</MathText>
                       {o.correct ? (
                         <span className="chip ok">Correct</span>
@@ -281,6 +289,11 @@ function ItemEditorModal({
   const [systemText, setSystemText] = useState('');
   const [points, setPoints] = useState(1);
   const [correctIdx, setCorrectIdx] = useState(0);
+  const [type, setType] = useState('multiple_choice');
+  const [tfCorrect, setTfCorrect] = useState('True');
+  const [tfCode, setTfCode] = useState('');
+  const [accepted, setAccepted] = useState(['']);
+  const [wrong, setWrong] = useState([]);
   const [options, setOptions] = useState([
     { text: '', code: '' },
     { text: '', code: '' },
@@ -297,6 +310,18 @@ function ItemEditorModal({
       setStem(item.stem || '');
       setSystemText((item.system || []).join('\n'));
       setPoints(item.points || 1);
+      const t = item.type || 'multiple_choice';
+      setType(t);
+      if (t === 'true_false') {
+        const right = (item.options || []).find((o) => o.correct);
+        const other = (item.options || []).find((o) => !o.correct);
+        setTfCorrect(right?.text === 'False' ? 'False' : 'True');
+        setTfCode(other?.misconception_code || '');
+      } else if (t === 'fill_blank') {
+        const ok = (item.options || []).filter((o) => o.correct).map((o) => o.text);
+        setAccepted(ok.length ? ok : ['']);
+        setWrong((item.options || []).filter((o) => !o.correct).map((o) => ({ text: o.text, code: o.misconception_code || '' })));
+      }
       const opts = (item.options || []).map((o) => ({
         text: o.text || '',
         code: o.misconception_code || '',
@@ -313,6 +338,11 @@ function ItemEditorModal({
       setSystemText('');
       setPoints(1);
       setCorrectIdx(0);
+      setType('multiple_choice');
+      setTfCorrect('True');
+      setTfCode('');
+      setAccepted(['']);
+      setWrong([]);
       setOptions([
         { text: '', code: '' },
         { text: '', code: '' },
@@ -329,6 +359,22 @@ function ItemEditorModal({
     setOptions(next);
   };
 
+  const buildOptions = () => {
+    if (type === 'true_false') {
+      return [
+        { text: 'True', correct: tfCorrect === 'True', code: tfCorrect === 'True' ? null : tfCode || null },
+        { text: 'False', correct: tfCorrect === 'False', code: tfCorrect === 'False' ? null : tfCode || null },
+      ];
+    }
+    if (type === 'fill_blank') {
+      return [
+        ...accepted.map((text) => ({ text, correct: true, code: null })),
+        ...wrong.map((w) => ({ text: w.text, correct: false, code: w.code || null })),
+      ];
+    }
+    return options.map((opt, idx) => ({ text: opt.text, correct: idx === correctIdx, code: opt.code || null }));
+  };
+
   const handleSubmit = async (e) => {
     e.preventDefault();
     setErrors({});
@@ -343,11 +389,8 @@ function ItemEditorModal({
         .split('\n')
         .map((s) => s.trim())
         .filter(Boolean),
-      options: options.map((opt, idx) => ({
-        text: opt.text,
-        correct: idx === correctIdx,
-        code: opt.code || null,
-      })),
+      type,
+      options: buildOptions(),
     };
 
     try {
@@ -382,12 +425,22 @@ function ItemEditorModal({
             >
               {assessments.map((a) => (
                 <option key={a.id} value={a.id}>
-                  {a.title}
+                  {asmLabel(a)}{a.locked ? ' (locked)' : ''}
                 </option>
               ))}
             </select>
+            {errors.assessment_id && <div className="err">{errors.assessment_id}</div>}
           </div>
         )}
+
+        <div className="field">
+          <label>Question type</label>
+          <select value={type} onChange={(e) => setType(e.target.value)}>
+            {Object.entries(TYPE_LABEL).map(([k, v]) => (
+              <option key={k} value={k}>{v}</option>
+            ))}
+          </select>
+        </div>
 
         <div className={`field ${errors.competency_id ? 'bad' : ''}`}>
           <label>Competency</label>
@@ -428,6 +481,7 @@ function ItemEditorModal({
           />
         </div>
 
+        {type === 'multiple_choice' && (
         <div className={`field ${errors.options ? 'bad' : ''}`}>
           <label>
             Answer Choices{' '}
@@ -450,21 +504,65 @@ function ItemEditorModal({
                 value={opt.text}
                 onChange={(e) => handleOptionChange(k, 'text', e.target.value)}
               />
-              <select
-                value={opt.code}
-                onChange={(e) => handleOptionChange(k, 'code', e.target.value)}
-              >
-                <option value="">(no misconception tag)</option>
-                {taxonomy.map((t) => (
-                  <option key={t.code} value={t.code}>
-                    {t.label}
-                  </option>
-                ))}
-              </select>
+              <TagSelect value={opt.code} taxonomy={taxonomy} onChange={(v) => handleOptionChange(k, 'code', v)} />
             </div>
           ))}
           {errors.options && <div className="err">{errors.options}</div>}
         </div>
+        )}
+
+        {type === 'true_false' && (
+        <div className={`field ${errors.options ? 'bad' : ''}`}>
+          <label>The statement is…</label>
+          <div className="row">
+            {['True', 'False'].map((v) => (
+              <label key={v} className="row" style={{ gap: 6, fontWeight: 600 }}>
+                <input type="radio" name="tf" style={{ width: 18, height: 18 }} checked={tfCorrect === v} onChange={() => setTfCorrect(v)} />
+                {v}
+              </label>
+            ))}
+          </div>
+          <label style={{ marginTop: 8 }}>Misconception behind choosing the wrong answer <span className="muted small">(optional)</span></label>
+          <TagSelect value={tfCode} taxonomy={taxonomy} onChange={setTfCode} />
+          {errors.options && <div className="err">{errors.options}</div>}
+        </div>
+        )}
+
+        {type === 'fill_blank' && (
+        <div className={`field ${errors.options ? 'bad' : ''}`}>
+          <label>
+            Accepted answers{' '}
+            <span className="muted small">(spaces, capitals and outer brackets are ignored; 0.5 = 1/2. Add every form you accept.)</span>
+          </label>
+          {accepted.map((text, k) => (
+            <div key={k} className="row" style={{ marginBottom: 6 }}>
+              <input
+                className="grow"
+                placeholder={k === 0 ? 'e.g. (3, 2)' : 'Another accepted form, e.g. x=3, y=2'}
+                value={text}
+                onChange={(e) => setAccepted(accepted.map((t, i) => (i === k ? e.target.value : t)))}
+              />
+              {accepted.length > 1 && (
+                <button type="button" className="btn sm" aria-label="Remove accepted answer" onClick={() => setAccepted(accepted.filter((_, i) => i !== k))}>✕</button>
+              )}
+            </div>
+          ))}
+          <div><button type="button" className="btn sm" onClick={() => setAccepted([...accepted, ''])}>+ Accepted answer</button></div>
+
+          <label style={{ marginTop: 12 }}>
+            Known wrong answers <span className="muted small">(optional: a typed match raises a misconception flag for you to review)</span>
+          </label>
+          {wrong.map((w, k) => (
+            <div key={k} className="opt-edit" style={{ gridTemplateColumns: '1fr 190px 32px' }}>
+              <input placeholder="e.g. (2, 3)" value={w.text} onChange={(e) => setWrong(wrong.map((x, i) => (i === k ? { ...x, text: e.target.value } : x)))} />
+              <TagSelect value={w.code} taxonomy={taxonomy} onChange={(v) => setWrong(wrong.map((x, i) => (i === k ? { ...x, code: v } : x)))} />
+              <button type="button" className="btn sm" aria-label="Remove wrong answer" onClick={() => setWrong(wrong.filter((_, i) => i !== k))}>✕</button>
+            </div>
+          ))}
+          <div><button type="button" className="btn sm" onClick={() => setWrong([...wrong, { text: '', code: '' }])}>+ Known wrong answer</button></div>
+          {errors.options && <div className="err">{errors.options}</div>}
+        </div>
+        )}
 
         <div className="field">
           <label>Points</label>
@@ -488,6 +586,17 @@ function ItemEditorModal({
         </div>
       </form>
     </Modal>
+  );
+}
+
+function TagSelect({ value, taxonomy, onChange }) {
+  return (
+    <select value={value} onChange={(e) => onChange(e.target.value)}>
+      <option value="">(no misconception tag)</option>
+      {taxonomy.map((t) => (
+        <option key={t.code} value={t.code}>{t.label}</option>
+      ))}
+    </select>
   );
 }
 

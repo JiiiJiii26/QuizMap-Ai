@@ -26,17 +26,28 @@ function parseCookies(header = '') {
   );
 }
 
-/** Authentication + RBAC middleware (SDD Tier 2). */
-function auth(...roles) {
+/**
+ * Authentication + RBAC middleware (SDD Tier 2).
+ * - `tv` (token version) in the JWT must match the user's token_version, so a password reset/change
+ *   signs out every older session.
+ * - Accounts with a temporary password (must_change_password) can only reach routes built with
+ *   auth.allowTemp(...), i.e. "who am I" and "change my password".
+ */
+function makeAuth(allowTemp, roles) {
   return (ctx) => {
     const payload = verifyToken(ctx.cookies.qm_token, config.jwtSecret);
     if (!payload) throw new HttpError(401, 'Please log in.');
     const user = db.users.get(payload.sub);
     if (!user || !user.is_active) throw new HttpError(401, 'Your session is no longer valid.');
+    if ((payload.tv || 0) !== (user.token_version || 0)) throw new HttpError(401, 'Your session has expired. Please log in again.');
     if (roles.length && !roles.includes(user.role)) throw new HttpError(403, 'You do not have access to this function.');
+    if (user.must_change_password && !allowTemp)
+      throw new HttpError(403, 'Please set a new password before continuing.', { must_change_password: true });
     ctx.user = user;
   };
 }
+const auth = (...roles) => makeAuth(false, roles);
+auth.allowTemp = (...roles) => makeAuth(true, roles);
 
 const ipHits = new Map();
 function rateLimitLogin(ip) {
@@ -158,6 +169,8 @@ async function dispatch(req, res) {
     const cors = corsHeaders(req);
     if (e instanceof HttpError) return send(res, e.status, { error: e.message, details: e.details }, cors);
     console.error(e);
+    if (e && e.code === 'DB_WRITE_FAILED')
+      return send(res, 503, { error: 'Your changes could not be saved to the database. Please try again.' }, cors);
     send(res, 500, { error: 'Something went wrong. Please try again.' }, cors);
   }
 }

@@ -110,13 +110,33 @@ function studentDetail(teacher, classId, studentId, assessmentId) {
       id: f.id, category: f.category, label: tax.label, confidence: f.confidence, evidence_count: f.evidence_count,
       status: f.status, ai_status: f.ai_status, ai_explanation: f.ai_explanation, teacher_notes: f.teacher_notes,
       item: { position: item.position, stem: item.stem, system: item.system },
-      chosen: item.options.find((o) => o.id === resp.selected_option_id).text,
+      chosen: resp.answer_text || item.options.find((o) => o.id === resp.selected_option_id).text,
       correct_answer: item.options.find((o) => o.correct).text,
     };
   }).sort((a, b) => a.item.position - b.item.position);
 
+  // Every question, including the ones left blank (flags only exist for wrong answers that were picked).
+  const questions = items.map((item) => {
+    const resp = responses.find((r) => r.item_id === item.id);
+    const picked = resp && (resp.answer_text || resp.selected_option_id)
+      ? (resp.answer_text || (item.options.find((o) => o.id === resp.selected_option_id) || {}).text || null) : null;
+    const status = picked === null ? 'unanswered' : resp.is_correct ? 'correct' : 'wrong';
+    const flag = db.flags.find((f) => f.attempt_id === attempt.id && f.item_id === item.id);
+    return {
+      item_id: item.id, position: item.position, type: item.type || 'multiple_choice', stem: item.stem, system: item.system,
+      status, chosen: picked, correct_answer: item.options.find((o) => o.correct).text, points: item.points || 1,
+      flag_label: flag ? (db.taxonomy.find((t) => t.code === flag.category) || {}).label || null : null,
+    };
+  });
+  const summary = {
+    correct: questions.filter((q) => q.status === 'correct').length,
+    wrong: questions.filter((q) => q.status === 'wrong').length,
+    unanswered: questions.filter((q) => q.status === 'unanswered').length,
+  };
+
   return {
     student: { id: student.id, name: student.full_name },
+    questions, summary,
     attempt: { id: attempt.id, percentage: attempt.percentage, raw_score: attempt.raw_score, total_possible: attempt.total_possible, submitted_at: attempt.submitted_at },
     competencies: db.competencies.all().filter((c) => pcts[c.id] !== undefined).map((c) => ({ id: c.id, short: c.short, pct: pcts[c.id], mastered: pcts[c.id] >= c.mastery_threshold * 100 })),
     flags,

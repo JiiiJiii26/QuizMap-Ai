@@ -1,6 +1,8 @@
 import React, { useEffect, useState } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { get, post } from '../api';
+import { nameError, passwordValid } from '../validation';
+import { PasswordStrength } from '../components/PasswordStrength';
 
 export function LoginView() {
   const { login, register } = useAuth();
@@ -43,9 +45,14 @@ export function LoginView() {
     setFieldErrors({});
 
     if (mode === 'register') {
-      if (password !== confirmPassword) {
+      const errs = {};
+      const ne = nameError(fullName);
+      if (ne) errs.full_name = ne;
+      if (!passwordValid(password)) errs.password = 'Password needs at least 8 characters, a letter and a number.';
+      if (password !== confirmPassword) errs.confirmPassword = 'Passwords do not match.';
+      if (Object.keys(errs).length) {
         setError('Please fix the highlighted fields.');
-        setFieldErrors({ confirmPassword: 'Passwords do not match.' });
+        setFieldErrors(errs);
         return;
       }
       setLoading(true);
@@ -155,7 +162,11 @@ export function LoginView() {
                 <input
                   id="fullName"
                   value={fullName}
-                  onChange={(e) => setFullName(e.target.value)}
+                  onChange={(e) => {
+                    setFullName(e.target.value);
+                    // live feedback: only complain once the user has typed something
+                    setFieldErrors((f) => ({ ...f, full_name: e.target.value ? nameError(e.target.value) : '' }));
+                  }}
                   autoComplete="name"
                   required
                   autoFocus
@@ -221,6 +232,7 @@ export function LoginView() {
               autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
               required
             />
+            {mode === 'register' && <PasswordStrength password={password} />}
             {fieldErrors.password && <div className="small" style={{ color: 'var(--bad)' }}>{fieldErrors.password}</div>}
           </div>
 

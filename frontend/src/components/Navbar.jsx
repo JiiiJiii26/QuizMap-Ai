@@ -1,4 +1,5 @@
-import React from 'react';
+import React, { useState } from 'react';
+import { AccountModal } from './AccountModal';
 import { useAuth } from '../context/AuthContext';
 
 const ROLE_LABEL = {
@@ -9,6 +10,7 @@ const ROLE_LABEL = {
 
 export function Navbar({ currentTab, setTab }) {
   const { user, logout } = useAuth();
+  const [accountOpen, setAccountOpen] = useState(false);
   if (!user) return null;
 
   const getTabs = () => {
@@ -59,7 +61,8 @@ export function Navbar({ currentTab, setTab }) {
           ))}
         </nav>
 
-        <div className="who">
+        <div className="who" role="button" tabIndex={0} title="My account" style={{ cursor: 'pointer' }}
+          onClick={() => setAccountOpen(true)} onKeyDown={(e) => e.key === 'Enter' && setAccountOpen(true)}>
           <b>{user.full_name}</b>
           <span className="muted small">
             {ROLE_LABEL[user.role]}
@@ -71,6 +74,7 @@ export function Navbar({ currentTab, setTab }) {
           Log out
         </button>
       </div>
+      {accountOpen && <AccountModal isOpen onClose={() => setAccountOpen(false)} />}
     </header>
   );
 }

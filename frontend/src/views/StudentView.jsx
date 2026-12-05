@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { get, post, when } from '../api';
 import { MathText, SystemDisplay } from '../components/MathDisplay';
@@ -200,6 +200,7 @@ function AssessmentPlayer({ assessmentId, onFinished, onCancel }) {
   const [elapsed, setElapsed] = useState(0);
   const [showWarning, setShowWarning] = useState(false);
   const [errorBanner, setErrorBanner] = useState('');
+  const submittingRef = useRef(false);
 
   useEffect(() => {
     async function start() {
@@ -250,8 +251,16 @@ function AssessmentPlayer({ assessmentId, onFinished, onCancel }) {
     setErrorBanner('');
   };
 
+  const isAnswered = (it) => {
+    const v = answers[it.id];
+    return typeof v === 'string' ? v.trim() !== '' : Boolean(v);
+  };
+
   const executeSubmit = async () => {
+    if (submittingRef.current) return; // ignore double clicks
+    submittingRef.current = true;
     setSubmitting(true);
+    setErrorBanner('');
     try {
       await post(`/api/attempts/${data.attempt_id}/submit`, { answers });
       try {
@@ -266,13 +275,14 @@ function AssessmentPlayer({ assessmentId, onFinished, onCancel }) {
           ? 'Connection lost. Your answers are saved on this device. Press Submit to retry.'
           : err.message
       );
+      submittingRef.current = false;
       setSubmitting(false);
     }
   };
 
   const handleSubmitClick = () => {
-    if (!data) return;
-    const answeredCount = Object.keys(answers).length;
+    if (!data || submittingRef.current) return;
+    const answeredCount = data.items.filter(isAnswered).length;
     const total = data.items.length;
     if (answeredCount < total) {
       setShowWarning(true);
@@ -315,7 +325,7 @@ function AssessmentPlayer({ assessmentId, onFinished, onCancel }) {
       </div>
     );
   }
-  const answeredCount = items.filter((i) => answers[i.id]).length;
+  const answeredCount = items.filter(isAnswered).length;
   const mins = String(Math.floor(elapsed / 60)).padStart(2, '0');
   const secs = String(elapsed % 60).padStart(2, '0');
 
@@ -351,7 +361,8 @@ function AssessmentPlayer({ assessmentId, onFinished, onCancel }) {
             <button
               key={it.id}
               type="button"
-              className={`${i === idx ? 'cur' : answers[it.id] ? 'done' : ''}`}
+              className={`${i === idx ? 'cur' : isAnswered(it) ? 'done' : ''}`}
+              disabled={submitting}
               onClick={() => setIdx(i)}
             >
               {i + 1}
@@ -367,6 +378,22 @@ function AssessmentPlayer({ assessmentId, onFinished, onCancel }) {
         <h3 style={{ fontSize: '1.12rem', margin: '4px 0 6px' }}>{currentItem.stem}</h3>
         <SystemDisplay lines={currentItem.system} />
 
+        {currentItem.type === 'fill_blank' ? (
+          <div className="field" style={{ marginTop: 14 }}>
+            <label htmlFor="fill-answer">Your answer</label>
+            <input
+              id="fill-answer"
+              key={currentItem.id}
+              value={answers[currentItem.id] || ''}
+              maxLength={100}
+              autoComplete="off"
+              placeholder="Type your answer, e.g. (3, 2)"
+              onChange={(e) => handleSelectOption(currentItem.id, e.target.value)}
+              disabled={submitting}
+            />
+            <div className="small muted">Write it the way you would on paper. Spaces and capital letters do not matter.</div>
+          </div>
+        ) : (
         <div role="radiogroup" aria-label="Answer choices" style={{ marginTop: 14 }}>
           {currentItem.options.map((opt, k) => {
             const isSelected = answers[currentItem.id] === opt.id;
@@ -383,12 +410,13 @@ function AssessmentPlayer({ assessmentId, onFinished, onCancel }) {
             );
           })}
         </div>
+        )}
       </div>
 
       <div className="row" style={{ justifyContent: 'space-between' }}>
         <button
           className="btn"
-          disabled={idx === 0}
+          disabled={idx === 0 || submitting}
           onClick={() => setIdx(Math.max(0, idx - 1))}
         >
           Back
@@ -398,6 +426,7 @@ function AssessmentPlayer({ assessmentId, onFinished, onCancel }) {
           {idx < items.length - 1 && (
             <button
               className="btn primary"
+              disabled={submitting}
               onClick={() => setIdx(Math.min(items.length - 1, idx + 1))}
             >
               Next
@@ -409,10 +438,20 @@ function AssessmentPlayer({ assessmentId, onFinished, onCancel }) {
             disabled={submitting}
             onClick={handleSubmitClick}
           >
-            {submitting ? <span className="spinner" /> : 'Submit'}
+            {submitting ? <><span className="spinner" /> Submitting…</> : 'Submit'}
           </button>
         </div>
       </div>
+
+      {submitting && (
+        <div className="modal-bg" role="status" aria-live="polite">
+          <div className="modal" style={{ textAlign: 'center' }}>
+            <span className="spinner" style={{ width: 28, height: 28 }} />
+            <h3 style={{ marginTop: 12 }}>Submitting your answers…</h3>
+            <div className="muted small">Please keep this page open. This can take a few seconds.</div>
+          </div>
+        </div>
+      )}
 
       <Modal
         isOpen={showWarning}

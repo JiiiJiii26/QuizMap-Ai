@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { get, post, patch, when } from '../api';
 import { Modal } from '../components/Modal';
+import { ClassModal } from '../components/ClassModal';
 
 export function AdminView({ activeSubTab = 'users' }) {
   const { user, showToast, logout } = useAuth();
@@ -11,6 +12,10 @@ export function AdminView({ activeSubTab = 'users' }) {
   const [classes, setClasses] = useState([]);
   const [searchQuery, setSearchQuery] = useState('');
   const [roleFilter, setRoleFilter] = useState('');
+  const [statusFilter, setStatusFilter] = useState('');
+  const [teachers, setTeachers] = useState([]);
+  const [isClassModalOpen, setIsClassModalOpen] = useState(false);
+  const [auditQuery, setAuditQuery] = useState('');
   const [usersLoading, setUsersLoading] = useState(false);
 
   // User form modal
@@ -34,6 +39,7 @@ export function AdminView({ activeSubTab = 'users' }) {
       const res = await get('/api/admin/users');
       setUsers(res.users || []);
       setClasses(res.classes || []);
+      setTeachers(res.teachers || []);
     } catch (err) {
       showToast(err.message);
     } finally {
@@ -122,12 +128,19 @@ export function AdminView({ activeSubTab = 'users' }) {
 
   const filteredUsers = users.filter((u) => {
     const matchesRole = !roleFilter || u.role === roleFilter;
+    const status = !u.is_active ? 'deactivated' : u.locked ? 'locked' : 'active';
+    const matchesStatus = !statusFilter || status === statusFilter;
     const term = searchQuery.toLowerCase();
     const matchesSearch =
       !searchQuery ||
       `${u.full_name} ${u.username} ${u.email}`.toLowerCase().includes(term);
-    return matchesRole && matchesSearch;
+    return matchesRole && matchesStatus && matchesSearch;
   });
+
+  const shownLogs = auditLogs.filter((l) =>
+    !auditQuery ||
+    `${l.label} ${l.action} ${l.actor?.name || ''} ${l.actor?.username || ''} ${l.target || ''} ${l.detail || ''}`
+      .toLowerCase().includes(auditQuery.toLowerCase()));
 
   return (
     <div className="stack">
@@ -164,6 +177,18 @@ export function AdminView({ activeSubTab = 'users' }) {
                 <option value="admin">Admins</option>
               </select>
             </div>
+            <div>
+              <label htmlFor="user-status">Status</label>
+              <select id="user-status" value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)}>
+                <option value="">All Statuses</option>
+                <option value="active">Active</option>
+                <option value="deactivated">Deactivated</option>
+                <option value="locked">Locked</option>
+              </select>
+            </div>
+            <button className="btn" onClick={() => setIsClassModalOpen(true)}>
+              Add Class
+            </button>
             <button
               className="btn primary"
               onClick={() => {
@@ -174,6 +199,17 @@ export function AdminView({ activeSubTab = 'users' }) {
               Add User
             </button>
           </div>
+
+          {classes.length > 0 && (
+            <div className="row small" style={{ gap: 6, flexWrap: 'wrap' }}>
+              <span className="muted">Classes:</span>
+              {classes.map((c) => (
+                <span key={c.id} className="chip gray" title={c.teacher_name ? `Teacher: ${c.teacher_name}` : 'No teacher assigned'}>
+                  {c.name} · {c.student_count} students{c.teacher_name ? '' : ' · no teacher'}
+                </span>
+              ))}
+            </div>
+          )}
 
           {usersLoading ? (
             <div className="empty">
@@ -261,8 +297,12 @@ export function AdminView({ activeSubTab = 'users' }) {
             <div className="grow">
               <h1>Audit Trail</h1>
               <div className="muted">
-                Immutable security logs of logins, lockouts, account changes, and teacher oversight decisions.
+                Security log of logins, lockouts, account changes, and teacher oversight decisions (latest 300).
               </div>
+            </div>
+            <div>
+              <label htmlFor="audit-q">Search</label>
+              <input id="audit-q" placeholder="Event, person, detail" value={auditQuery} onChange={(e) => setAuditQuery(e.target.value)} style={{ width: 220 }} />
             </div>
           </div>
 
@@ -271,39 +311,51 @@ export function AdminView({ activeSubTab = 'users' }) {
               <span className="spinner" />
             </div>
           ) : (
-            <div className="card" style={{ overflowX: 'auto', padding: '8px 14px' }}>
-              <table>
-                <thead>
-                  <tr>
-                    <th>Timestamp</th>
-                    <th>Action</th>
-                    <th>User</th>
-                    <th>IP</th>
-                    <th>Details</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {auditLogs.map((l, idx) => {
-                    const isFailure = /failed|locked|denied|blocked/.test(l.action);
-                    const isReview = /review|override|confirm/.test(l.action);
-                    return (
-                      <tr key={l.id || idx}>
-                        <td className="small">{when(l.created_at)}</td>
-                        <td>
-                          <span className={`chip ${isFailure ? 'bad' : isReview ? 'warn' : ''}`}>
-                            {l.action}
-                          </span>
-                        </td>
-                        <td>{l.user || '—'}</td>
-                        <td className="small muted">{l.ip || '—'}</td>
-                        <td className="small muted">
-                          {l.details ? JSON.stringify(l.details) : ''}
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
+            <div className="card" style={{ padding: '0 14px' }}>
+              <div style={{ maxHeight: '62vh', overflow: 'auto' }} tabIndex={0} aria-label="Audit log entries">
+                <table>
+                  <thead>
+                    <tr style={{ position: 'sticky', top: 0, background: 'var(--card, #fff)', zIndex: 1 }}>
+                      <th>When</th>
+                      <th>Event</th>
+                      <th>Performed by</th>
+                      <th>Affected</th>
+                      <th>Details</th>
+                      <th>IP</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {shownLogs.map((l, idx) => {
+                      const isFailure = /failed|locked|denied|blocked/.test(l.action);
+                      const isReview = /review|override|confirm/.test(l.action);
+                      return (
+                        <tr key={l.id || idx}>
+                          <td className="small" style={{ whiteSpace: 'nowrap' }}>{when(l.created_at)}</td>
+                          <td>
+                            <span className={`chip ${isFailure ? 'bad' : isReview ? 'warn' : ''}`} title={l.action}>
+                              {l.label}
+                            </span>
+                          </td>
+                          <td>
+                            {l.actor ? (
+                              <>
+                                <b>{l.actor.name}</b>
+                                <div className="small muted">{l.actor.username} · {l.actor.role}</div>
+                              </>
+                            ) : (
+                              <span className="muted">{l.detail && l.detail.startsWith('username:') ? 'Unknown user' : 'System'}</span>
+                            )}
+                          </td>
+                          <td className="small">{l.target || '—'}</td>
+                          <td className="small muted">{l.detail || '—'}</td>
+                          <td className="small muted">{l.ip || '—'}</td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+                {shownLogs.length === 0 && <div className="empty">No entries match.</div>}
+              </div>
             </div>
           )}
         </>
@@ -409,6 +461,17 @@ export function AdminView({ activeSubTab = 'users' }) {
         }}
       />
 
+      <ClassModal
+        isOpen={isClassModalOpen}
+        teachers={teachers}
+        onClose={() => setIsClassModalOpen(false)}
+        onCreated={(c) => {
+          setIsClassModalOpen(false);
+          showToast(`Class "${c.name}" created.`);
+          loadUsers();
+        }}
+      />
+
       {/* Password Reveal Modal */}
       <Modal
         isOpen={Boolean(tempPasswordReveal)}
@@ -416,8 +479,9 @@ export function AdminView({ activeSubTab = 'users' }) {
         title="Temporary Credentials"
       >
         <p>
-          Generated temporary password for <b>{tempPasswordReveal?.name}</b>. Share it securely with the user:
+          Temporary password for <b>{tempPasswordReveal?.name}</b>. Share it privately. It is shown only once.
         </p>
+        <p className="small muted">The user will be asked to choose their own password at next login, and any device they were signed in on is signed out.</p>
         <div
           className="card"
           style={{
@@ -466,6 +530,7 @@ function UserFormModal({ isOpen, user, classes, onClose, onSaved }) {
   const [email, setEmail] = useState('');
   const [role, setRole] = useState('student');
   const [classId, setClassId] = useState('');
+  const [classIds, setClassIds] = useState([]); // teachers can teach several classes
   const [errors, setErrors] = useState({});
   const [saving, setSaving] = useState(false);
 
@@ -476,12 +541,14 @@ function UserFormModal({ isOpen, user, classes, onClose, onSaved }) {
       setEmail(user.email || '');
       setRole(user.role || 'student');
       setClassId(user.class_id || '');
+      setClassIds((user.classes || []).map((c) => c.id));
     } else {
       setFullName('');
       setUsername('');
       setEmail('');
       setRole('student');
       setClassId('');
+      setClassIds([]);
     }
     setErrors({});
   }, [user, isOpen]);
@@ -496,8 +563,9 @@ function UserFormModal({ isOpen, user, classes, onClose, onSaved }) {
       username,
       email,
       role,
-      class_id: role === 'admin' ? null : classId || null,
+      class_id: role === 'admin' || role === 'teacher' ? null : classId || null,
     };
+    if (role === 'teacher') payload.class_ids = classIds;
 
     try {
       let res;
@@ -566,7 +634,36 @@ function UserFormModal({ isOpen, user, classes, onClose, onSaved }) {
           {errors.email && <div className="err">{errors.email}</div>}
         </div>
 
-        {role !== 'admin' && (
+        {role === 'teacher' && (
+          <div className="field">
+            <label>
+              Classes taught <span className="muted small">(tick every section this teacher teaches)</span>
+            </label>
+            {classes.length === 0 && <div className="small muted">No classes yet. Use “Add Class” first.</div>}
+            <div style={{ maxHeight: 170, overflowY: 'auto', display: 'grid', gap: 4 }}>
+              {classes.map((c) => (
+                <label key={c.id} className="row" style={{ gap: 8, fontWeight: 500 }}>
+                  <input
+                    type="checkbox"
+                    style={{ width: 18, height: 18 }}
+                    checked={classIds.includes(c.id)}
+                    onChange={(e) =>
+                      setClassIds(e.target.checked ? [...classIds, c.id] : classIds.filter((x) => x !== c.id))
+                    }
+                  />
+                  {c.name}
+                  {c.teacher_name && c.teacher_id !== user?.id && (
+                    <span className="muted small">(currently {c.teacher_name})</span>
+                  )}
+                </label>
+              ))}
+            </div>
+            <div className="small muted">Unticking a class removes this teacher from it. The class and its students stay.</div>
+            {errors.class_ids && <div className="err">{errors.class_ids}</div>}
+          </div>
+        )}
+
+        {role === 'student' && (
           <div className="field">
             <label>
               Class Section{' '}

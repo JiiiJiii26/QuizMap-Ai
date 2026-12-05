@@ -2,6 +2,7 @@
 const db = require('../db');
 const audit = require('./audit');
 const { HttpError } = require('../http');
+const { TYPES, normalize, sameAnswer } = require('./answers');
 
 function allowedClasses(user) {
   if (user.role === 'admin') return db.classes.all();
@@ -32,7 +33,7 @@ function presentAssessment(a) {
 function present(item) {
   const a = db.assessments.get(item.assessment_id);
   const c = db.competencies.get(item.competency_id);
-  return { ...item, assessment_title: a.title, competency_short: c.short, competency_code: c.code,
+  return { ...item, type: item.type || 'multiple_choice', class_name: (db.classes.get(a.class_id) || {}).name || null, assessment_title: a.title, competency_short: c.short, competency_code: c.code,
     locked: !!db.attempts.find((t) => t.assessment_id === item.assessment_id) };
 }
 
@@ -54,14 +55,20 @@ function validate(p) {
   if (!Number.isInteger(points) || points < 1 || points > 5) errors.points = 'Points must be 1-5.';
   const raw = Array.isArray(p.options) ? p.options : [];
   const opts = raw.map((o) => ({ text: String(o.text || '').trim(), correct: !!o.correct, code: o.code || null })).filter((o) => o.text);
-  if (opts.length < 3 || opts.length > 5) errors.options = 'Provide 3-5 answer options.';
-  else if (opts.filter((o) => o.correct).length !== 1) errors.options = 'Mark exactly one option as correct.';
-  else if (new Set(opts.map((o) => o.text)).size !== opts.length) errors.options = 'Options must be different from each other.';
+  const type = p.type === undefined ? 'multiple_choice' : p.type;
+  if (!TYPES.includes(type)) errors.type = 'Choose multiple choice, true/false, or fill in the blank.';
+  const distinct = opts.every((o, i) => opts.findIndex((x) => sameAnswer(x.text, o.text)) === i);
+  if (type === 'multiple_choice' && (opts.length < 3 || opts.length > 5)) errors.options = 'Provide 3-5 answer options.';
+  else if (type === 'true_false' && (opts.length !== 2 || opts.map((o) => normalize(o.text)).sort().join() !== 'false,true')) errors.options = 'True/false items need exactly the options True and False.';
+  else if (type === 'fill_blank' && (opts.filter((o) => o.correct).length < 1 || opts.length > 8)) errors.options = 'Give at least one accepted answer (and at most 8 answers in total).';
+  else if (type === 'fill_blank' && opts.some((o) => !o.correct && !o.code)) errors.options = 'A known wrong answer needs a misconception tag (or remove it).';
+  else if (type !== 'fill_blank' && opts.filter((o) => o.correct).length !== 1) errors.options = 'Mark exactly one option as correct.';
+  else if (!distinct) errors.options = 'Answers must be different from each other.';
   else if (opts.some((o) => o.correct && o.code)) errors.options = 'The correct answer cannot carry a misconception tag.';
   else if (opts.some((o) => o.code && !db.taxonomy.find((t) => t.code === o.code))) errors.options = 'Unknown misconception tag.';
   if (Object.keys(errors).length) throw new HttpError(400, 'Please fix the highlighted fields.', errors);
-  return { stem, system, competency_id: p.competency_id, assessment_id: p.assessment_id, points,
-    options: opts.map((o, i) => ({ id: 'ABCDE'[i], text: o.text, correct: o.correct, misconception_code: o.code })) };
+  return { type, stem, system, competency_id: p.competency_id, assessment_id: p.assessment_id, points,
+    options: opts.map((o, i) => ({ id: 'ABCDEFGH'[i], text: o.text, correct: o.correct, misconception_code: o.code })) };
 }
 
 function assertEditable(user, assessmentId) {
