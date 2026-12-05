@@ -1,9 +1,11 @@
 // AnalyticsAggregationService + ComparativeAnalyticsService + HakeGainCalculator (SDD 2.2, 3.2).
 const db = require('../db');
 const { HttpError } = require('../http');
-const { round2 } = require('./scoring');
+const { round2, getResponseText } = require('./scoring');
+const { typeOf } = require('./answers');
 const { itemsOf } = require('./assessment');
 const { assertTeacherOwnsAttempt } = require('./review');
+const { getClassCode, getJoinRequests } = require('./users');
 
 /** Hake normalized gain <g> = (post% - pre%) / (100 - pre%). null when pre = 100 (undefined). */
 function hakeGain(pre, post) {
@@ -41,8 +43,11 @@ function competencyPcts(attempt) {
 const activeFlags = (attemptId) => db.flags.filter((f) => f.attempt_id === attemptId && f.status !== 'overridden');
 
 function teacherClasses(teacher) {
+  const reqs = getJoinRequests();
   return db.classes.filter((c) => c.teacher_id === teacher.id).map((c) => ({
     id: c.id, name: c.name, school_year: c.school_year, student_count: roster(c.id).length,
+    join_code: getClassCode(c.id),
+    pending_requests: reqs.filter((r) => r.class_id === c.id && r.status === 'pending').length,
     assessments: db.assessments.filter((a) => a.class_id === c.id && a.is_published)
       .map((a) => ({ id: a.id, title: a.title, type: a.type, is_open: a.is_open })),
   }));
@@ -106,25 +111,55 @@ function studentDetail(teacher, classId, studentId, assessmentId) {
     const item = items.find((i) => i.id === f.item_id);
     const resp = responses.find((r) => r.item_id === f.item_id);
     const tax = db.taxonomy.find((t) => t.code === f.category);
+    const fill = typeOf(item) === 'fill_blank';
+    const chosenOpt = !fill && resp?.selected_option_id ? item.options.find((o) => o.id === resp.selected_option_id) : null;
+    const correctOpt = (item.options || []).find((o) => o.correct);
     return {
       id: f.id, category: f.category, label: tax.label, confidence: f.confidence, evidence_count: f.evidence_count,
       status: f.status, ai_status: f.ai_status, ai_explanation: f.ai_explanation, teacher_notes: f.teacher_notes,
       item: { position: item.position, stem: item.stem, system: item.system },
-      chosen: resp.answer_text || item.options.find((o) => o.id === resp.selected_option_id).text,
-      correct_answer: item.options.find((o) => o.correct).text,
+      chosen: fill ? (resp?.answer_text ?? getResponseText(resp) ?? '') : (chosenOpt ? chosenOpt.text : ''),
+      correct_answer: fill ? (correctOpt ? correctOpt.text : item.correct_answer || '') : (correctOpt ? correctOpt.text : ''),
     };
   }).sort((a, b) => a.item.position - b.item.position);
 
+  const review = items.map((item) => {
+    const resp = responses.find((r) => r.item_id === item.id);
+    const isBlank = typeOf(item) === 'fill_blank';
+    const chosenOpt = !isBlank && resp?.selected_option_id ? item.options.find((o) => o.id === resp.selected_option_id) : null;
+    const chosen = isBlank ? (resp?.answer_text ?? getResponseText(resp)) : (chosenOpt ? chosenOpt.text : null);
+    const correctOptions = (item.options || []).filter((o) => o.correct).map((o) => o.text);
+    const correct_answer = isBlank ? (correctOptions[0] || item.correct_answer || '') : (correctOptions[0] || '');
+    const unanswered = !chosen;
+    return {
+      item_id: item.id,
+      position: item.position,
+      stem: item.stem,
+      system: item.system,
+      item_type: typeOf(item),
+      type: typeOf(item),
+      chosen,
+      correct_answer,
+      is_correct: !!resp?.is_correct,
+      unanswered,
+      points: item.points,
+      points_awarded: resp?.points_awarded || 0,
+    };
+  });
   // Every question, including the ones left blank (flags only exist for wrong answers that were picked).
   const questions = items.map((item) => {
     const resp = responses.find((r) => r.item_id === item.id);
-    const picked = resp && (resp.answer_text || resp.selected_option_id)
-      ? (resp.answer_text || (item.options.find((o) => o.id === resp.selected_option_id) || {}).text || null) : null;
-    const status = picked === null ? 'unanswered' : resp.is_correct ? 'correct' : 'wrong';
+    const fill = typeOf(item) === 'fill_blank';
+    const option = !fill && resp?.selected_option_id
+      ? (item.options || []).find((o) => o.id === resp.selected_option_id)
+      : null;
+    const picked = fill ? (resp?.answer_text ?? getResponseText(resp) ?? null) : (option?.text ?? null);
+    const correctAnswers = (item.options || []).filter((o) => o.correct).map((o) => o.text);
+    const status = picked === null ? 'unanswered' : resp?.is_correct ? 'correct' : 'wrong';
     const flag = db.flags.find((f) => f.attempt_id === attempt.id && f.item_id === item.id);
     return {
-      item_id: item.id, position: item.position, type: item.type || 'multiple_choice', stem: item.stem, system: item.system,
-      status, chosen: picked, correct_answer: item.options.find((o) => o.correct).text, points: item.points || 1,
+      item_id: item.id, position: item.position, type: typeOf(item), item_type: typeOf(item), stem: item.stem, system: item.system,
+      status, chosen: picked, correct_answer: correctAnswers[0] || item.correct_answer || '', points: item.points || 1,
       flag_label: flag ? (db.taxonomy.find((t) => t.code === flag.category) || {}).label || null : null,
     };
   });
@@ -140,6 +175,7 @@ function studentDetail(teacher, classId, studentId, assessmentId) {
     attempt: { id: attempt.id, percentage: attempt.percentage, raw_score: attempt.raw_score, total_possible: attempt.total_possible, submitted_at: attempt.submitted_at },
     competencies: db.competencies.all().filter((c) => pcts[c.id] !== undefined).map((c) => ({ id: c.id, short: c.short, pct: pcts[c.id], mastered: pcts[c.id] >= c.mastery_threshold * 100 })),
     flags,
+    review,
     recommendations: db.recommendations.filter((r) => r.attempt_id === attempt.id).map((r) => ({ id: r.id, status: r.status, text: r.text, edited_text: r.edited_text, competency: db.competencies.get(r.competency_id).short })),
     history: db.reviews.filter((r) => flags.some((f) => f.id === r.target_id) || db.recommendations.filter((x) => x.attempt_id === attempt.id).some((x) => x.id === r.target_id))
       .map((r) => ({ action: r.action, notes: r.notes, created_at: r.created_at, target_type: r.target_type })),

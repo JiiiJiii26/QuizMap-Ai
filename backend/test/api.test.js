@@ -314,6 +314,103 @@ test('3.1: item bank validation + items are locked once attempts exist', async (
   assert.equal((await t.call('DELETE', `/api/items/${addedItem.body.item.id}`)).status, 200);
 });
 
+test('bugfixes: full_name rejects numbers, class section creation, TF/FIB items, and unanswered review', async () => {
+  const c = new Client();
+  const clsRes = await c.get('/api/auth/classes');
+  const chosenClass = clsRes.body.classes[0];
+
+  // Full name with numbers rejected
+  const badName = await c.post('/api/auth/register', {
+    full_name: 'Student 123', username: 'numstudent', email: 'num@school.edu', password: 'Password1!', class_id: chosenClass.id,
+  });
+  assert.equal(badName.status, 400);
+  assert.ok(badName.body.details.full_name);
+
+  // Teacher & Admin can create class sections
+  const teacher = await as('teacher1', 'teacher123');
+  const teacherUser = (await teacher.get('/api/auth/me')).body.user;
+  const tCls = await teacher.post('/api/classes', { name: 'Grade 8 - St. Mark Join Test', school_year: '2026-2027' });
+  assert.equal(tCls.status, 200);
+  assert.equal(tCls.body.class.teacher_id, teacherUser.id);
+
+  const admin = await as('admin', 'admin123');
+  const aCls = await admin.post('/api/classes', { name: 'Grade 8 - St. John Join Test', teacher_id: teacherUser.id });
+  assert.equal(aCls.status, 200);
+
+  // True/False & Fill-in-the-Blank items + unanswered questions in teacher review
+  const comp = (await teacher.get('/api/competencies')).body.competencies[0];
+  const asm = (await teacher.post('/api/assessments', { title: 'Mixed Types Quiz', type: 'practice', class_id: chosenClass.id, is_open: true })).body.assessment;
+
+  const tfItem = (await teacher.post('/api/items', {
+    assessment_id: asm.id, competency_id: comp.id, item_type: 'true_false',
+    stem: 'Two parallel lines have no intersection point.',
+    options: [{ text: 'True', correct: true }, { text: 'False', correct: false }],
+  })).body.item;
+  assert.equal(tfItem.item_type, 'true_false');
+
+  const fibItem = (await teacher.post('/api/items', {
+    assessment_id: asm.id, competency_id: comp.id, item_type: 'fill_blank',
+    stem: 'What is the intersection of x + y = 6 and x - y = 2?',
+    correct_answer: '(4, 2)',
+  })).body.item;
+  assert.equal(fibItem.item_type, 'fill_blank');
+
+  const unansItem = (await teacher.post('/api/items', {
+    assessment_id: asm.id, competency_id: comp.id, item_type: 'fill_blank',
+    stem: 'Leave this question blank to test unanswered review.',
+    correct_answer: '5',
+  })).body.item;
+
+  const stu = await as('student1', 'student123');
+  const stuUser = (await stu.get('/api/auth/me')).body.user;
+  const started = (await stu.post(`/api/assessments/${asm.id}/start`)).body;
+  assert.equal(started.items.length, 3);
+  assert.equal(started.items[1].correct_answer, undefined, 'correct_answer is never sent to student');
+
+  // Answer TF and FIB (with different spacing), leave 3rd unanswered
+  const sub = (await stu.post(`/api/attempts/${started.attempt_id}/submit`, {
+    answers: { [tfItem.id]: tfItem.options[0].id, [fibItem.id]: ' (4,2) ' },
+  })).body;
+  assert.equal(sub.attempt.raw_score, 2);
+  assert.equal(sub.attempt.total_possible, 3);
+
+  // Teacher review includes all 3 questions, including the unanswered one
+  const detail = (await teacher.get(`/api/teacher/classes/${chosenClass.id}/students/${stuUser.id}?assessmentId=${asm.id}`)).body;
+  assert.equal(detail.review.length, 3);
+  const unansReview = detail.review.find((r) => r.item_id === unansItem.id);
+  assert.equal(unansReview.unanswered, true);
+  assert.equal(unansReview.chosen, null);
+
+  // Register as teacher
+  const regT = await new Client().post('/api/auth/register', {
+    full_name: 'New Teacher', username: 'newteacher', email: 'newteacher@school.edu', password: 'Password1!', role: 'teacher',
+  });
+  assert.equal(regT.status, 200);
+  assert.equal(regT.body.user.role, 'student');
+
+  // Student profile update & password change
+  const updProf = await stu.patch('/api/auth/profile', { full_name: 'Juan Updated' });
+  assert.equal(updProf.status, 200);
+  assert.equal(updProf.body.user.full_name, 'Juan Updated');
+
+  // Teacher hides results for assessment -> student sees results_hidden
+  const visRes = await teacher.patch(`/api/assessments/${asm.id}/results-visibility`, { show_results: false });
+  assert.equal(visRes.status, 200);
+  assert.equal(visRes.body.assessment.show_results, false);
+  const hiddenView = await stu.get(`/api/student/attempts/${started.attempt_id}`);
+  assert.equal(hiddenView.body.results_hidden, true);
+
+  // Join another class via join code + teacher approval
+  const joinInfo = await teacher.get(`/api/teacher/classes/${tCls.body.class.id}/join-requests`);
+  const code = joinInfo.body.join_code;
+  assert.ok(code);
+  const reqJoin = await stu.post('/api/student/join-requests', { code });
+  assert.equal(reqJoin.status, 200);
+  const approveJoin = await teacher.patch(`/api/teacher/join-requests/${reqJoin.body.request.id}`, { action: 'approve' });
+  assert.equal(approveJoin.status, 200);
+  assert.equal(approveJoin.body.request.status, 'approved');
+});
+
 // ---------------- Dec 2026 fixes ----------------
 test('Register: name must not contain digits; password needs 8+ chars with a letter and a number', async () => {
   const c = new Client();

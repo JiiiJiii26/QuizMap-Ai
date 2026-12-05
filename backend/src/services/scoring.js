@@ -1,6 +1,11 @@
 // ScoringEngineService (SDD 2.1): DETERMINISTIC. No network, no AI. Always works.
 const { typeOf, matchTyped } = require('./answers');
 const round2 = (n) => Math.round(n * 100) / 100;
+const normalizeAnswer = (s) => String(s ?? '').trim().toLowerCase().replace(/\s+/g, '').replace(/−/g, '-');
+const FIB_PREFIX = '__fib__:';
+const getResponseText = (r) => r?.answer_text ?? (r?.selected_option_id?.startsWith(FIB_PREFIX) ? r.selected_option_id.slice(FIB_PREFIX.length) : null);
+const isFillBlankItem = (item) => typeOf(item) === 'fill_blank';
+const getFillBlankAnswer = (item) => (item?.correct_answer ?? item?.options?.[0]?.text ?? '');
 
 /** answers: { [itemId]: optionId } (multiple choice / true-false) or typed text (fill in the blank). Unanswered items score 0 and never create a misconception flag. */
 function scoreAttempt(items, answers) {
@@ -22,4 +27,4 @@ function scoreAttempt(items, answers) {
   return { responses, raw_score: raw, total_possible: total, percentage: total ? round2((raw / total) * 100) : 0, competencies };
 }
 
-module.exports = { scoreAttempt, round2 };
+module.exports = { scoreAttempt, round2, normalizeAnswer, getResponseText, isFillBlankItem, getFillBlankAnswer };

@@ -1,8 +1,8 @@
 import React, { useEffect, useState } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { get, post } from '../api';
+import { PasswordInput } from '../components/PasswordInput';
 import { nameError, passwordValid } from '../validation';
-import { PasswordStrength } from '../components/PasswordStrength';
 
 export function LoginView() {
   const { login, register } = useAuth();
@@ -61,7 +61,7 @@ export function LoginView() {
           full_name: fullName,
           username,
           email,
-          class_id: classId,
+          class_id: classId || null,
           password,
         });
       } catch (err) {
@@ -133,11 +133,11 @@ export function LoginView() {
         <form className="login-card card stack" onSubmit={handleSubmit} noValidate>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 12 }}>
             <div>
-              <h2>{mode === 'login' ? 'Log in' : 'Create student account'}</h2>
+              <h2>{mode === 'login' ? 'Log in' : 'Create account'}</h2>
               <div className="muted small">
                 {mode === 'login'
                   ? 'Sign in with your QuizMap AI account.'
-                  : 'Register as a student to take Grade 8 Math assessments.'}
+                  : 'Register as a student in QuizMap AI.'}
               </div>
             </div>
             <button
@@ -224,9 +224,8 @@ export function LoginView() {
 
           <div className="field">
             <label htmlFor="password">Password</label>
-            <input
+            <PasswordInput
               id="password"
-              type="password"
               value={password}
               onChange={(e) => setPassword(e.target.value)}
               autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
@@ -239,9 +238,8 @@ export function LoginView() {
           {mode === 'register' && (
             <div className="field">
               <label htmlFor="confirmPassword">Confirm password</label>
-              <input
+              <PasswordInput
                 id="confirmPassword"
-                type="password"
                 value={confirmPassword}
                 onChange={(e) => setConfirmPassword(e.target.value)}
                 autoComplete="new-password"
@@ -254,7 +252,7 @@ export function LoginView() {
           )}
 
           <button className="btn primary" type="submit" disabled={loading} style={{ width: '100%' }}>
-            {loading ? <span className="spinner" /> : mode === 'login' ? 'Log In' : 'Create Student Account'}
+            {loading ? <span className="spinner" /> : mode === 'login' ? 'Log In' : 'Create Account'}
           </button>
 
           {mode === 'login' && (
@@ -304,6 +302,43 @@ export function LoginView() {
           </div>
         </form>
       </section>
+    </div>
+  );
+}
+
+function PasswordStrength({ password }) {
+  const checks = [
+    { ok: password.length >= 8, label: 'At least 8 characters' },
+    { ok: /[a-z]/.test(password) && /[A-Z]/.test(password), label: 'Uppercase & lowercase letters' },
+    { ok: /\d/.test(password), label: 'At least one number' },
+    { ok: /[^a-zA-Z0-9]/.test(password), label: 'Special character (e.g. !@#$)' },
+  ];
+  const score = checks.filter((c) => c.ok).length;
+  const levels = [
+    { label: 'Very Weak', color: 'var(--bad)' },
+    { label: 'Weak', color: 'var(--bad)' },
+    { label: 'Fair', color: 'var(--warn)' },
+    { label: 'Good', color: 'var(--primary)' },
+    { label: 'Strong', color: 'var(--ok)' },
+  ];
+  const level = password ? levels[score] : { label: 'Enter a password', color: 'var(--muted)' };
+
+  return (
+    <div style={{ marginTop: 8, padding: '8px 10px', borderRadius: 8, background: 'var(--bg)', border: '1px solid var(--line)' }}>
+      <div className="row small" style={{ justifyContent: 'space-between', marginBottom: 4 }}>
+        <span className="muted">Password strength</span>
+        <b style={{ color: level.color }}>{level.label}</b>
+      </div>
+      <div className="meter" style={{ height: 6, marginBottom: 6 }}>
+        <i style={{ width: `${password ? Math.max(15, (score / 4) * 100) : 0}%`, background: level.color }} />
+      </div>
+      <div style={{ display: 'grid', gap: 2, fontSize: '0.78rem' }}>
+        {checks.map((c) => (
+          <div key={c.label} style={{ color: c.ok ? 'var(--ok)' : 'var(--muted)' }}>
+            {c.ok ? '✓' : '○'} {c.label}
+          </div>
+        ))}
+      </div>
     </div>
   );
 }

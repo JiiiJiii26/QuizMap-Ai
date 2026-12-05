@@ -14,13 +14,13 @@ export function AdminView({ activeSubTab = 'users' }) {
   const [roleFilter, setRoleFilter] = useState('');
   const [statusFilter, setStatusFilter] = useState('');
   const [teachers, setTeachers] = useState([]);
-  const [isClassModalOpen, setIsClassModalOpen] = useState(false);
   const [auditQuery, setAuditQuery] = useState('');
   const [usersLoading, setUsersLoading] = useState(false);
 
   // User form modal
   const [editingUser, setEditingUser] = useState(null);
   const [isUserModalOpen, setIsUserModalOpen] = useState(false);
+  const [isClassModalOpen, setIsClassModalOpen] = useState(false);
   const [tempPasswordReveal, setTempPasswordReveal] = useState(null);
 
   // Audit state

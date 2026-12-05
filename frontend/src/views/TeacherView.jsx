@@ -27,6 +27,10 @@ export function TeacherView({ activeSubTab = 'class-results' }) {
   const [compareData, setCompareData] = useState(null);
   const [compareLoading, setCompareLoading] = useState(false);
 
+  // Class section modal & join requests
+  const [joinRequests, setJoinRequests] = useState([]);
+  const [joinCode, setJoinCode] = useState('');
+
   // Load teacher classes
   // `selectId`: class to select afterwards (e.g. one just created); otherwise keep the current one.
   const fetchClasses = async (selectId) => {
@@ -85,9 +89,33 @@ export function TeacherView({ activeSubTab = 'class-results' }) {
     }
   };
 
+  const loadJoinRequests = async (clsId = selectedClassId) => {
+    if (!clsId) return;
+    try {
+      const res = await get(`/api/teacher/classes/${clsId}/join-requests`);
+      setJoinRequests(res.requests || []);
+      setJoinCode(res.join_code || '');
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleRespondJoin = async (reqId, action) => {
+    try {
+      await patch(`/api/teacher/join-requests/${reqId}`, { action });
+      showToast(action === 'approve' ? 'Student added to class.' : 'Join request declined.');
+      loadJoinRequests();
+      loadClassResults();
+      fetchClasses();
+    } catch (err) {
+      showToast(err.message);
+    }
+  };
+
   useEffect(() => {
     if (activeSubTab === 'class-results') {
       loadClassResults();
+      loadJoinRequests();
     }
   }, [selectedClassId, selectedAssessmentId, activeSubTab]);
 
@@ -197,7 +225,28 @@ export function TeacherView({ activeSubTab = 'class-results' }) {
           <div className="page-head">
             <div className="grow">
               <h1>Class Results</h1>
-              <div className="muted">Where is the class strong, and where are the learning gaps?</div>
+              <div className="muted">
+                Where is the class strong, and where are the learning gaps?
+                {(joinCode || currentClass?.join_code) && (
+                  <>
+                    {' '}• Join Code:{' '}
+                    <code style={{ fontWeight: 700, padding: '2px 6px', borderRadius: 6, background: 'var(--primary-soft)', color: 'var(--primary)' }}>
+                      {joinCode || currentClass?.join_code}
+                    </code>{' '}
+                    <button
+                      type="button"
+                      className="btn sm"
+                      style={{ padding: '2px 8px', fontSize: '0.78rem' }}
+                      onClick={() => {
+                        navigator.clipboard?.writeText(joinCode || currentClass?.join_code || '');
+                        showToast('Join code copied!');
+                      }}
+                    >
+                      Copy
+                    </button>
+                  </>
+                )}
+              </div>
             </div>
             <div>
               <label htmlFor="teacher-cls">Class</label>
@@ -235,10 +284,63 @@ export function TeacherView({ activeSubTab = 'class-results' }) {
                 ))}
               </select>
             </div>
-            <button className="btn" onClick={() => loadClassResults()} title="Reload results">Refresh</button>
-            <button className="btn" onClick={() => setIsClassModalOpen(true)}>Add Class</button>
+            <button
+              type="button"
+              className="btn"
+              onClick={() => {
+                fetchClasses();
+                loadClassResults();
+              }}
+            >
+              Refresh
+            </button>
+            <button
+              type="button"
+              className="btn"
+              onClick={() => setIsClassModalOpen(true)}
+            >
+              New Section
+            </button>
           </div>
 
+          {joinRequests.filter((r) => r.status === 'pending').length > 0 && (
+            <div className="card stack">
+              <h3>
+                Pending Class Join Requests{' '}
+                <span className="chip warn">{joinRequests.filter((r) => r.status === 'pending').length}</span>
+              </h3>
+              {joinRequests
+                .filter((r) => r.status === 'pending')
+                .map((r) => (
+                  <div
+                    key={r.id}
+                    className="row"
+                    style={{ justifyContent: 'space-between', padding: '8px 0', borderTop: '1px solid var(--line)' }}
+                  >
+                    <div>
+                      <b>{r.student_name}</b>{' '}
+                      <span className="muted small">(@{r.student_username})</span>
+                    </div>
+                    <div className="row" style={{ gap: 6 }}>
+                      <button
+                        type="button"
+                        className="btn sm ok"
+                        onClick={() => handleRespondJoin(r.id, 'approve')}
+                      >
+                        Approve
+                      </button>
+                      <button
+                        type="button"
+                        className="btn sm danger"
+                        onClick={() => handleRespondJoin(r.id, 'decline')}
+                      >
+                        Decline
+                      </button>
+                    </div>
+                  </div>
+              ))}
+            </div>
+          )}
           {resultsError && <div className="banner bad" role="alert">Could not load results: {resultsError}</div>}
           {!selectedAssessmentId && !loading && (
             <div className="card empty">This class has no assessments yet. Create one in the Item Bank.</div>

@@ -4,7 +4,7 @@
 //   fill_blank      : student types an answer; options[] holds the accepted answers (correct:true)
 //                     and, optionally, known wrong answers tagged with a misconception code
 const TYPES = ['multiple_choice', 'true_false', 'fill_blank'];
-const typeOf = (item) => item.type || 'multiple_choice';
+const typeOf = (item) => item.type || item.item_type || (Array.isArray(item.options) && item.options.length === 1 && item.options[0]?.id === '__fib__' ? 'fill_blank' : 'multiple_choice');
 
 /** "( 3 , 2 )" -> "3,2";  "−1/2" -> "-1/2";  "x = 4" -> "x=4"  (spaces, case, outer parentheses ignored) */
 function normalize(s) {
@@ -29,6 +29,8 @@ function sameAnswer(a, b) {
 }
 
 /** The option a typed answer matches (accepted answer or known wrong pattern), else null. */
-const matchTyped = (item, text) => item.options.find((o) => sameAnswer(o.text, text)) || null;
+const matchTyped = (item, text) =>
+  item.options.find((o) => sameAnswer(o.text, text)) ||
+  (item.correct_answer && sameAnswer(item.correct_answer, text) ? { id: null, text: item.correct_answer, correct: true } : null);
 
 module.exports = { TYPES, typeOf, normalize, sameAnswer, matchTyped };

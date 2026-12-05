@@ -17,8 +17,11 @@ function validateUserFields(p = {}, { partial = false, requireRole = false, requ
     if (!test(p[k])) errors[k] = msg;
     else out[k] = k === 'password' || typeof p[k] !== 'string' ? p[k] : p[k].trim();
   };
-  need('full_name', (v) => typeof v === 'string' && v.trim().length >= 2 && v.length <= 100, 'Enter the full name (2-100 characters).');
-  if (out.full_name && !NAME_RE.test(out.full_name)) { errors.full_name = 'Names can only contain letters, spaces, apostrophes, hyphens and periods (no numbers).'; delete out.full_name; }
+  need(
+    'full_name',
+    (v) => typeof v === 'string' && v.trim().length >= 2 && v.trim().length <= 100 && NAME_RE.test(v.trim()),
+    'Names can only contain letters, spaces, apostrophes, hyphens and periods (no numbers).',
+  );
   need('username', (v) => typeof v === 'string' && /^[a-zA-Z0-9._-]{3,50}$/.test(v.trim()), 'Username: 3-50 letters, numbers, . _ -');
   need('email', (v) => typeof v === 'string' && /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(v.trim()) && v.length <= 100, 'Enter a valid email address.');
   if (requireRole) need('role', (v) => ROLES.includes(v), 'Choose a role.');
@@ -66,17 +69,22 @@ function assignUserClass(user, classId, classIds) {
 function publicUser(u) {
   if (!u) return null;
   const enr = db.enrollments.find((e) => e.student_id === u.id);
+  const studentClasses = db.enrollments.filter((e) => e.student_id === u.id)
+    .map((e) => db.classes.get(e.class_id)).filter(Boolean);
   const taught = u.role === 'teacher' ? db.classes.filter((c) => c.teacher_id === u.id) : [];
-  const cls = enr ? db.classes.get(enr.class_id) : taught[0];
+  const cls = enr ? db.classes.get(enr.class_id) : (u.role === 'teacher' ? taught[0] : null);
+  const allClasses = u.role === 'student' ? studentClasses : taught;
   return {
     id: u.id, full_name: u.full_name, username: u.username, email: u.email, role: u.role,
     is_active: u.is_active, class_id: cls ? cls.id : null,
     class_name: taught.length ? taught.map((c) => c.name).join(', ') : cls ? cls.name : null,
-    classes: taught.map((c) => ({ id: c.id, name: c.name })), // every class a teacher teaches
+    classes: allClasses.map((c) => ({ id: c.id, name: c.name })),
     locked: !!(u.locked_until && new Date(u.locked_until) > new Date()),
     must_change_password: !!u.must_change_password,
   };
 }
+
+const tokenFor = (user) => signToken({ sub: user.id, role: user.role, tv: user.token_version || 0 }, config.jwtSecret, config.tokenTtlSec);
 
 async function login({ username, password, ip }) {
   const key = String(username || '').trim().toLowerCase();
@@ -115,15 +123,14 @@ async function login({ username, password, ip }) {
   return { token: tokenFor(user), user: publicUser(user) };
 }
 
-const tokenFor = (user) => signToken({ sub: user.id, role: user.role, tv: user.token_version || 0 }, config.jwtSecret, config.tokenTtlSec);
-
 /** Public student self-registration: always assigns role 'student'. */
 async function register({ full_name, username, email, password, class_id, ip }) {
+  const assignedRole = 'student';
   const f = validateUserFields({ full_name, username, email, password }, { requirePassword: true });
   assertUniqueUser(f.username, f.email);
 
   const classes = db.classes.all();
-  const chosenClassId = class_id || (classes[0] && classes[0].id) || null;
+  const chosenClassId = assignedRole === 'student' ? (class_id || (classes[0] && classes[0].id) || null) : null;
   if (chosenClassId && !db.classes.get(chosenClassId)) {
     throw new HttpError(400, 'Please fix the highlighted fields.', { class_id: 'Choose a valid class.' });
   }
@@ -132,7 +139,7 @@ async function register({ full_name, username, email, password, class_id, ip }) 
     full_name: f.full_name,
     username: f.username,
     email: f.email,
-    role: 'student',
+    role: assignedRole,
     password_hash: await hashPassword(f.password),
     is_active: true,
     failed_attempts: 0,
@@ -144,6 +151,45 @@ async function register({ full_name, username, email, password, class_id, ip }) 
   if (chosenClassId) assignUserClass(user, chosenClassId);
   audit.log('user_registered', { userId: user.id, targetId: user.id, details: { username: f.username, class_id: chosenClassId }, ip });
   return { token: tokenFor(user), user: publicUser(user) };
+}
+
+async function updateProfile(user, body = {}) {
+  const f = validateUserFields(
+    { full_name: body.full_name, email: body.email },
+    { partial: true },
+  );
+  if (f.email) assertUniqueUser(null, f.email, user.id);
+
+  const patch = {};
+  if (f.full_name !== undefined) patch.full_name = f.full_name;
+  if (f.email !== undefined) patch.email = f.email;
+
+  if (body.new_password) {
+    const cur = String(body.current_password || '');
+    const ok = await verifyPassword(cur, user.password_hash);
+    if (!ok) {
+      throw new HttpError(400, 'Please fix the highlighted fields.', {
+        current_password: 'Current password is incorrect.',
+      });
+    }
+    const np = String(body.new_password);
+    if (np.length < 6 || np.length > 100) {
+      throw new HttpError(400, 'Please fix the highlighted fields.', {
+        new_password: 'New password must be 6-100 characters.',
+      });
+    }
+    patch.password_hash = await hashPassword(np);
+  }
+
+  if (Object.keys(patch).length > 0) {
+    db.users.update(user.id, patch);
+    audit.log('profile_updated', {
+      userId: user.id,
+      targetId: user.id,
+      details: { fields: Object.keys(patch).map((k) => (k === 'password_hash' ? 'password' : k)) },
+    });
+  }
+  return { user: publicUser(db.users.get(user.id)) };
 }
 
 /** UC-1.1 A1: Forgot password. Always answers the same way; the Administrator performs the reset. */
