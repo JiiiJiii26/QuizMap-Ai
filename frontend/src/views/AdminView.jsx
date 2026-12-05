@@ -530,6 +530,7 @@ function UserFormModal({ isOpen, user, classes, onClose, onSaved }) {
   const [email, setEmail] = useState('');
   const [role, setRole] = useState('student');
   const [classId, setClassId] = useState('');
+  const [classIds, setClassIds] = useState([]); // teachers can teach several classes
   const [errors, setErrors] = useState({});
   const [saving, setSaving] = useState(false);
 
@@ -540,12 +541,14 @@ function UserFormModal({ isOpen, user, classes, onClose, onSaved }) {
       setEmail(user.email || '');
       setRole(user.role || 'student');
       setClassId(user.class_id || '');
+      setClassIds((user.classes || []).map((c) => c.id));
     } else {
       setFullName('');
       setUsername('');
       setEmail('');
       setRole('student');
       setClassId('');
+      setClassIds([]);
     }
     setErrors({});
   }, [user, isOpen]);
@@ -560,8 +563,9 @@ function UserFormModal({ isOpen, user, classes, onClose, onSaved }) {
       username,
       email,
       role,
-      class_id: role === 'admin' ? null : classId || null,
+      class_id: role === 'admin' || role === 'teacher' ? null : classId || null,
     };
+    if (role === 'teacher') payload.class_ids = classIds;
 
     try {
       let res;
@@ -630,7 +634,36 @@ function UserFormModal({ isOpen, user, classes, onClose, onSaved }) {
           {errors.email && <div className="err">{errors.email}</div>}
         </div>
 
-        {role !== 'admin' && (
+        {role === 'teacher' && (
+          <div className="field">
+            <label>
+              Classes taught <span className="muted small">(tick every section this teacher teaches)</span>
+            </label>
+            {classes.length === 0 && <div className="small muted">No classes yet. Use “Add Class” first.</div>}
+            <div style={{ maxHeight: 170, overflowY: 'auto', display: 'grid', gap: 4 }}>
+              {classes.map((c) => (
+                <label key={c.id} className="row" style={{ gap: 8, fontWeight: 500 }}>
+                  <input
+                    type="checkbox"
+                    style={{ width: 18, height: 18 }}
+                    checked={classIds.includes(c.id)}
+                    onChange={(e) =>
+                      setClassIds(e.target.checked ? [...classIds, c.id] : classIds.filter((x) => x !== c.id))
+                    }
+                  />
+                  {c.name}
+                  {c.teacher_name && c.teacher_id !== user?.id && (
+                    <span className="muted small">(currently {c.teacher_name})</span>
+                  )}
+                </label>
+              ))}
+            </div>
+            <div className="small muted">Unticking a class removes this teacher from it. The class and its students stay.</div>
+            {errors.class_ids && <div className="err">{errors.class_ids}</div>}
+          </div>
+        )}
+
+        {role === 'student' && (
           <div className="field">
             <label>
               Class Section{' '}

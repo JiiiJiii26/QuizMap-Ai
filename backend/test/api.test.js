@@ -400,3 +400,41 @@ test('True/False and fill-in-the-blank items are authored, scored and reviewed',
   const res = (await t.get(`/api/teacher/classes/${cls.id}/results?assessmentId=${asm.id}`)).body;
   assert.ok(!res.empty, 'class results include the new attempt immediately');
 });
+
+test('Teacher student review lists every question, including unanswered ones', async () => {
+  const t = await as('teacher1', 'teacher123');
+  const cls = (await t.get('/api/teacher/classes')).body.classes[0];
+  const comp = (await t.get('/api/competencies')).body.competencies[0];
+  const asm = (await t.post('/api/assessments', { title: 'Blank Test Quiz', type: 'practice', class_id: cls.id })).body.assessment;
+  const mk = (n) => t.post('/api/items', { assessment_id: asm.id, competency_id: comp.id, stem: `Which pair satisfies x + y = ${n}?`,
+    options: [{ text: `(${n}, 0)`, correct: true }, { text: '(0, 99)' }, { text: '(1, 98)' }] });
+  await mk(5); await mk(6); await mk(7);
+  const s = await as('student1', 'student123');
+  const st = (await s.post(`/api/assessments/${asm.id}/start`)).body;
+  const first = st.items[0], second = st.items[1];
+  const wrongOpt = second.options.find((o) => /99/.test(o.text)).id;
+  await s.post(`/api/attempts/${st.attempt_id}/submit`, { answers: { [second.id]: wrongOpt } });
+  const me = (await s.get('/api/auth/me')).body.user;
+  const d = (await t.get(`/api/teacher/classes/${cls.id}/students/${me.id}?assessmentId=${asm.id}`)).body;
+  assert.equal(d.questions.length, 3, 'all 3 questions are listed');
+  assert.deepEqual(d.summary, { correct: 0, wrong: 1, unanswered: 2 });
+  assert.equal(d.questions.find((q) => q.item_id === first.id).status, 'unanswered');
+  assert.equal(d.questions.find((q) => q.item_id === first.id).chosen, null);
+});
+
+test('A teacher can be assigned several classes by the admin (and have some removed)', async () => {
+  const admin = await as('admin', 'admin123');
+  const { users, classes } = (await admin.get('/api/admin/users')).body;
+  const t = users.find((u) => u.username === 'teacher2');
+  const extra = (await admin.post('/api/classes', { name: 'Grade 8 - Multi A' })).body.class;
+  const ids = [...new Set([...t.classes.map((c) => c.id), extra.id])];
+  assert.ok(ids.length >= 2);
+  const up = await admin.patch(`/api/admin/users/${t.id}`, { full_name: t.full_name, username: t.username, email: t.email, role: 'teacher', class_ids: ids });
+  assert.equal(up.status, 200);
+  assert.equal(up.body.user.classes.length, ids.length);
+  const mine = await as('teacher2', 'teacher123');
+  assert.equal((await mine.get('/api/teacher/classes')).body.classes.length, ids.length, 'teacher sees all assigned classes');
+  const down = await admin.patch(`/api/admin/users/${t.id}`, { full_name: t.full_name, username: t.username, email: t.email, role: 'teacher', class_ids: [extra.id] });
+  assert.deepEqual(down.body.user.classes.map((c) => c.id), [extra.id]);
+  assert.equal((await admin.patch(`/api/admin/users/${t.id}`, { full_name: t.full_name, username: t.username, email: t.email, role: 'teacher', class_ids: ['nope'] })).status, 400);
+});

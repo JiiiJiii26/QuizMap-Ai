@@ -701,7 +701,7 @@ function StudentReviewDrawerContent({ data, taxonomy, onClose, onReload, showToa
   const [recTexts, setRecTexts] = useState({});
   const [busy, setBusy] = useState(false);
 
-  const { student, attempt, competencies, flags, recommendations, history } = data;
+  const { student, attempt, competencies, flags, recommendations, history, questions = [], summary } = data;
 
   const handleConfirmFlag = async (flagId) => {
     setBusy(true);
@@ -796,6 +796,45 @@ function StudentReviewDrawerContent({ data, taxonomy, onClose, onReload, showToa
           <CompetencyBar key={c.id} competency={c} />
         ))}
       </div>
+
+      {summary && (
+        <div className="card" style={{ marginTop: 14 }}>
+          <h3 style={{ marginBottom: 8 }}>All questions</h3>
+          <div className="row" style={{ gap: 6, flexWrap: 'wrap', marginBottom: 10 }}>
+            <span className="chip ok">{summary.correct} correct</span>
+            <span className="chip bad">{summary.wrong} wrong</span>
+            <span className={`chip ${summary.unanswered ? 'warn' : 'gray'}`}>{summary.unanswered} not answered</span>
+          </div>
+          {summary.unanswered > 0 && (
+            <div className="banner warn small" style={{ marginBottom: 10 }}>
+              {summary.unanswered} question(s) were left blank and scored zero. This is not the same as answering wrongly, so no misconception can be inferred for them.
+            </div>
+          )}
+          <div className="stack">
+            {questions.map((q) => (
+              <details key={q.item_id} className="review-item" open={q.status !== 'correct'}>
+                <summary>
+                  <b>Question {q.position}</b>{' '}
+                  <span className={`chip ${q.status === 'correct' ? 'ok' : q.status === 'wrong' ? 'bad' : 'warn'}`}>
+                    {q.status === 'correct' ? 'Correct' : q.status === 'wrong' ? 'Wrong' : 'Not answered'}
+                  </span>
+                </summary>
+                <div style={{ marginTop: 8 }}>{q.stem}</div>
+                <SystemDisplay lines={q.system} />
+                <div className="small" style={{ marginTop: 8 }}>
+                  Student answer: <MathText className="bold">{q.chosen ?? 'no answer'}</MathText>
+                  {q.status !== 'correct' && (
+                    <>
+                      {' '}• Correct answer: <MathText className="bold">{q.correct_answer}</MathText>
+                    </>
+                  )}
+                  {q.flag_label && <> • <span className="chip warn">{q.flag_label}</span></>}
+                </div>
+              </details>
+            ))}
+          </div>
+        </div>
+      )}
 
       <h3 style={{ margin: '20px 0 0' }}>
         Possible Misconceptions <span className="muted small">({flags.length})</span>

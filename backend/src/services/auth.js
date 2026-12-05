@@ -40,27 +40,39 @@ function assertUniqueUser(username, email, exceptId) {
   }
 }
 
-function assignUserClass(user, classId) {
+/** Students enroll in ONE class (classId). Teachers can teach SEVERAL (classIds = the full list they should teach). */
+function assignUserClass(user, classId, classIds) {
   if (user.role === 'student') {
     db.enrollments.all().filter((e) => e.student_id === user.id).forEach((e) => db.enrollments.remove(e.id));
     if (classId) {
       if (!db.classes.get(classId)) throw new HttpError(400, 'Unknown class.', { class_id: 'Unknown class.' });
       db.enrollments.insert({ class_id: classId, student_id: user.id });
     }
-  } else if (user.role === 'teacher' && classId) {
-    const cls = db.classes.get(classId);
-    if (!cls) throw new HttpError(400, 'Unknown class.', { class_id: 'Unknown class.' });
-    db.classes.update(classId, { teacher_id: user.id });
+  } else if (user.role === 'teacher') {
+    if (Array.isArray(classIds)) {
+      const wanted = [...new Set(classIds.filter(Boolean))];
+      if (wanted.some((id) => !db.classes.get(id))) throw new HttpError(400, 'Unknown class.', { class_ids: 'Unknown class.' });
+      // classes dropped from the list lose this teacher; classes in the list gain them
+      db.classes.filter((c) => c.teacher_id === user.id && !wanted.includes(c.id)).forEach((c) => db.classes.update(c.id, { teacher_id: null }));
+      wanted.forEach((id) => db.classes.update(id, { teacher_id: user.id }));
+    } else if (classId) {
+      const cls = db.classes.get(classId);
+      if (!cls) throw new HttpError(400, 'Unknown class.', { class_id: 'Unknown class.' });
+      db.classes.update(classId, { teacher_id: user.id });
+    }
   }
 }
 
 function publicUser(u) {
   if (!u) return null;
   const enr = db.enrollments.find((e) => e.student_id === u.id);
-  const cls = enr ? db.classes.get(enr.class_id) : db.classes.find((c) => c.teacher_id === u.id);
+  const taught = u.role === 'teacher' ? db.classes.filter((c) => c.teacher_id === u.id) : [];
+  const cls = enr ? db.classes.get(enr.class_id) : taught[0];
   return {
     id: u.id, full_name: u.full_name, username: u.username, email: u.email, role: u.role,
-    is_active: u.is_active, class_id: cls ? cls.id : null, class_name: cls ? cls.name : null,
+    is_active: u.is_active, class_id: cls ? cls.id : null,
+    class_name: taught.length ? taught.map((c) => c.name).join(', ') : cls ? cls.name : null,
+    classes: taught.map((c) => ({ id: c.id, name: c.name })), // every class a teacher teaches
     locked: !!(u.locked_until && new Date(u.locked_until) > new Date()),
     must_change_password: !!u.must_change_password,
   };

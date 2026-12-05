@@ -15,7 +15,7 @@ async function create(admin, body) {
     ...f, password_hash: await hashPassword(temp), is_active: true, failed_attempts: 0, locked_until: null,
     must_change_password: true, token_version: 0, created_at: new Date().toISOString(),
   });
-  assignUserClass(user, body.class_id);
+  assignUserClass(user, body.class_id, body.class_ids);
   audit.log('user_created', { userId: admin.id, targetId: user.id, details: { role: f.role, username: f.username } });
   return { user: publicUser(user), temp_password: temp };
 }
@@ -26,7 +26,7 @@ function update(admin, id, body) {
   const f = validateUserFields(body, { partial: true, requireRole: true });
   assertUniqueUser(f.username, f.email, id);
   db.users.update(id, f);
-  if (body.class_id !== undefined) assignUserClass(db.users.get(id), body.class_id);
+  if (body.class_id !== undefined || body.class_ids !== undefined) assignUserClass(db.users.get(id), body.class_id, body.class_ids);
   audit.log('user_updated', { userId: admin.id, targetId: id, details: { fields: Object.keys(f) } });
   return publicUser(db.users.get(id));
 }
