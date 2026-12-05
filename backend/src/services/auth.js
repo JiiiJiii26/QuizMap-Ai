@@ -3,9 +3,10 @@ const db = require('../db');
 const config = require('../config');
 const audit = require('./audit');
 const { HttpError } = require('../http');
-const { verifyPassword, hashPassword, signToken } = require('../security');
+const { verifyPassword, hashPassword, signToken, passwordProblems } = require('../security');
 
 const ROLES = ['student', 'teacher', 'admin'];
+const NAME_RE = /^[\p{L}\p{M}][\p{L}\p{M}\s'\u2019.\-]*$/u;
 const DUMMY_HASH = 'scrypt$00000000000000000000000000000000$' + '00'.repeat(64);
 
 function validateUserFields(p = {}, { partial = false, requireRole = false, requirePassword = false } = {}) {
@@ -17,10 +18,15 @@ function validateUserFields(p = {}, { partial = false, requireRole = false, requ
     else out[k] = k === 'password' || typeof p[k] !== 'string' ? p[k] : p[k].trim();
   };
   need('full_name', (v) => typeof v === 'string' && v.trim().length >= 2 && v.length <= 100, 'Enter the full name (2-100 characters).');
+  if (out.full_name && !NAME_RE.test(out.full_name)) { errors.full_name = 'Names can only contain letters, spaces, apostrophes, hyphens and periods (no numbers).'; delete out.full_name; }
   need('username', (v) => typeof v === 'string' && /^[a-zA-Z0-9._-]{3,50}$/.test(v.trim()), 'Username: 3-50 letters, numbers, . _ -');
   need('email', (v) => typeof v === 'string' && /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(v.trim()) && v.length <= 100, 'Enter a valid email address.');
   if (requireRole) need('role', (v) => ROLES.includes(v), 'Choose a role.');
-  if (requirePassword) need('password', (v) => typeof v === 'string' && v.length >= 6 && v.length <= 100, 'Password must be 6-100 characters.');
+  if (requirePassword) {
+    const bad = passwordProblems(p.password);
+    if (bad.length) errors.password = `Password needs ${bad.join(', ')}.`;
+    else out.password = p.password;
+  }
   if (Object.keys(errors).length) throw new HttpError(400, 'Please fix the highlighted fields.', errors);
   return out;
 }
@@ -56,6 +62,7 @@ function publicUser(u) {
     id: u.id, full_name: u.full_name, username: u.username, email: u.email, role: u.role,
     is_active: u.is_active, class_id: cls ? cls.id : null, class_name: cls ? cls.name : null,
     locked: !!(u.locked_until && new Date(u.locked_until) > new Date()),
+    must_change_password: !!u.must_change_password,
   };
 }
 
@@ -93,9 +100,10 @@ async function login({ username, password, ip }) {
 
   db.users.update(user.id, { failed_attempts: 0, locked_until: null });
   audit.log('login_success', { userId: user.id, ip });
-  const token = signToken({ sub: user.id, role: user.role }, config.jwtSecret, config.tokenTtlSec);
-  return { token, user: publicUser(user) };
+  return { token: tokenFor(user), user: publicUser(user) };
 }
+
+const tokenFor = (user) => signToken({ sub: user.id, role: user.role, tv: user.token_version || 0 }, config.jwtSecret, config.tokenTtlSec);
 
 /** Public student self-registration: always assigns role 'student'. */
 async function register({ full_name, username, email, password, class_id, ip }) {
@@ -117,12 +125,13 @@ async function register({ full_name, username, email, password, class_id, ip }) 
     is_active: true,
     failed_attempts: 0,
     locked_until: null,
+    must_change_password: false,
+    token_version: 0,
     created_at: new Date().toISOString(),
   });
   if (chosenClassId) assignUserClass(user, chosenClassId);
   audit.log('user_registered', { userId: user.id, targetId: user.id, details: { username: f.username, class_id: chosenClassId }, ip });
-  const token = signToken({ sub: user.id, role: user.role }, config.jwtSecret, config.tokenTtlSec);
-  return { token, user: publicUser(user) };
+  return { token: tokenFor(user), user: publicUser(user) };
 }
 
 /** UC-1.1 A1: Forgot password. Always answers the same way; the Administrator performs the reset. */
@@ -133,4 +142,38 @@ function forgotPassword({ username, ip }) {
   return { message: 'If the account exists, the Administrator has been notified and will reset your password.' };
 }
 
-module.exports = { login, register, forgotPassword, publicUser, validateUserFields, assertUniqueUser, assignUserClass };
+/** Self-service: the signed-in user changes their own password (also used to replace an admin-issued temporary one). */
+async function changePassword(user, { current_password, new_password }, ip) {
+  const errors = {};
+  if (!(await verifyPassword(String(current_password || ''), user.password_hash).catch(() => false))) {
+    audit.log('password_change_failed', { userId: user.id, ip });
+    errors.current_password = 'Current password is incorrect.';
+    throw new HttpError(400, 'Please fix the highlighted fields.', errors);
+  }
+  const bad = passwordProblems(new_password);
+  if (bad.length) errors.new_password = `Password needs ${bad.join(', ')}.`;
+  else if (new_password === current_password) errors.new_password = 'Choose a password different from the current one.';
+  if (Object.keys(errors).length) throw new HttpError(400, 'Please fix the highlighted fields.', errors);
+
+  db.users.update(user.id, {
+    password_hash: await hashPassword(new_password),
+    must_change_password: false,
+    token_version: (user.token_version || 0) + 1, // signs out all other sessions
+    failed_attempts: 0, locked_until: null,
+  });
+  audit.log('password_changed', { userId: user.id, targetId: user.id, ip });
+  const fresh = db.users.get(user.id);
+  return { token: tokenFor(fresh), user: publicUser(fresh) };
+}
+
+/** Self-service: edit own name and email. Username, role and class stay admin-managed. */
+function updateProfile(user, body) {
+  const f = validateUserFields({ full_name: body.full_name, email: body.email }, { partial: true });
+  if (!Object.keys(f).length) throw new HttpError(400, 'Nothing to update.');
+  if (f.email) assertUniqueUser(user.username, f.email, user.id);
+  db.users.update(user.id, f);
+  audit.log('profile_updated', { userId: user.id, targetId: user.id, details: { fields: Object.keys(f) } });
+  return publicUser(db.users.get(user.id));
+}
+
+module.exports = { changePassword, updateProfile, tokenFor, login, register, forgotPassword, publicUser, validateUserFields, assertUniqueUser, assignUserClass };

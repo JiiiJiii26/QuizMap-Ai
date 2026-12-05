@@ -110,7 +110,7 @@ function studentDetail(teacher, classId, studentId, assessmentId) {
       id: f.id, category: f.category, label: tax.label, confidence: f.confidence, evidence_count: f.evidence_count,
       status: f.status, ai_status: f.ai_status, ai_explanation: f.ai_explanation, teacher_notes: f.teacher_notes,
       item: { position: item.position, stem: item.stem, system: item.system },
-      chosen: item.options.find((o) => o.id === resp.selected_option_id).text,
+      chosen: resp.answer_text || item.options.find((o) => o.id === resp.selected_option_id).text,
       correct_answer: item.options.find((o) => o.correct).text,
     };
   }).sort((a, b) => a.item.position - b.item.position);

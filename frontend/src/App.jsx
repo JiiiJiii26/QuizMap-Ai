@@ -6,6 +6,7 @@ import { StudentView } from './views/StudentView';
 import { TeacherView } from './views/TeacherView';
 import { AdminView } from './views/AdminView';
 import { ItemBankView } from './views/ItemBankView';
+import { ForcePasswordChange } from './components/AccountModal';
 
 export function App() {
   const { user, loading } = useAuth();
@@ -20,7 +21,7 @@ export function App() {
     } else {
       setCurrentTab('');
     }
-  }, [user]);
+  }, [user?.id, user?.role]); // not [user]: editing the profile must not bounce you back to the first tab
 
   if (loading) {
     return (
@@ -33,6 +34,8 @@ export function App() {
   if (!user) {
     return <LoginView />;
   }
+
+  if (user.must_change_password) return <ForcePasswordChange />;
 
   const renderContent = () => {
     if (user.role === 'student') {

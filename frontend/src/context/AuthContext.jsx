@@ -79,6 +79,7 @@ export function AuthProvider({ children }) {
         logout,
         showToast,
         refreshReference: loadReference,
+        updateUser: setUser,
       }}
     >
       {children}

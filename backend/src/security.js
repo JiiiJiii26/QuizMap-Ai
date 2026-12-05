@@ -46,4 +46,15 @@ function randomPassword(len = 10) {
   return Array.from(crypto.randomBytes(len), (b) => chars[b % chars.length]).join('');
 }
 
-module.exports = { hashPassword, verifyPassword, signToken, verifyToken, randomPassword };
+/** Password policy shared by registration, change-password and the admin UI hints. */
+function passwordProblems(pw) {
+  const p = typeof pw === 'string' ? pw : '';
+  const problems = [];
+  if (p.length < 8) problems.push('at least 8 characters');
+  if (p.length > 100) problems.push('at most 100 characters');
+  if (!/[A-Za-z]/.test(p)) problems.push('a letter');
+  if (!/[0-9]/.test(p)) problems.push('a number');
+  return problems;
+}
+
+module.exports = { passwordProblems, hashPassword, verifyPassword, signToken, verifyToken, randomPassword };

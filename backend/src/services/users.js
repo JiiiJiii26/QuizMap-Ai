@@ -13,7 +13,7 @@ async function create(admin, body) {
   const temp = randomPassword();
   const user = db.users.insert({
     ...f, password_hash: await hashPassword(temp), is_active: true, failed_attempts: 0, locked_until: null,
-    created_at: new Date().toISOString(),
+    must_change_password: true, token_version: 0, created_at: new Date().toISOString(),
   });
   assignUserClass(user, body.class_id);
   audit.log('user_created', { userId: admin.id, targetId: user.id, details: { role: f.role, username: f.username } });
@@ -44,7 +44,11 @@ async function resetPassword(admin, id) {
   const user = db.users.get(id);
   if (!user) throw new HttpError(404, 'User not found.');
   const temp = randomPassword();
-  db.users.update(id, { password_hash: await hashPassword(temp), failed_attempts: 0, locked_until: null });
+  // The temporary password must be replaced at next login; old sessions are signed out.
+  db.users.update(id, {
+    password_hash: await hashPassword(temp), failed_attempts: 0, locked_until: null,
+    must_change_password: true, token_version: (user.token_version || 0) + 1,
+  });
   audit.log('password_reset', { userId: admin.id, targetId: id });
   return { temp_password: temp };
 }
