@@ -8,6 +8,7 @@ const ai = require('./ai');
 const { HttpError } = require('../http');
 const { scoreAttempt, getResponseText } = require('./scoring');
 const { diagnose } = require('./diagnostic');
+const { typeOf } = require('./answers');
 const recommendations = require('./recommendations');
 const { getAssessmentShowResults, unpackItem } = require('./content');
 
@@ -57,8 +58,8 @@ function start(student, assessmentId) {
     attempt_id: attempt.id, started_at: attempt.started_at,
     assessment: { id: a.id, title: a.title, type: a.type, instructions: a.instructions },
     items: items.map((i) => ({
-      id: i.id, position: i.position, item_type: i.item_type || 'multiple_choice', stem: i.stem, system: i.system,
-      options: (i.options || []).map((o) => ({ id: o.id, text: o.text })),
+      id: i.id, position: i.position, item_type: typeOf(i), type: typeOf(i), stem: i.stem, system: i.system,
+      options: typeOf(i) === 'fill_blank' ? [] : (i.options || []).map((o) => ({ id: o.id, text: o.text })),
     })),
   };
 }
@@ -100,11 +101,9 @@ function submit(student, attemptId, answers) {
   for (const [iid, val] of Object.entries(answers)) {
     const item = items.find((i) => i.id === iid);
     if (!item) continue;
-    if (item.item_type === 'fill_blank') {
+    if (typeOf(item) === 'fill_blank') {
       if (typeof val === 'string' && val.trim()) clean[iid] = val.trim().slice(0, 120);
-    } else if (item.options.some((o) => o.id === val)) {
-      clean[iid] = val;
-    }
+    } else if (item.options.some((o) => o.id === val)) clean[iid] = val;
   }
   const { flagIds } = finalize(attempt, clean);
   ai.enrichFlags(flagIds).catch(() => {}); // fire and forget: never blocks the student
@@ -139,16 +138,21 @@ function resultFor(student, attemptId) {
 
   const review = items.map((i) => {
     const r = responses.find((x) => x.item_id === i.id);
-    const isBlank = i.item_type === 'fill_blank';
+    const isBlank = typeOf(i) === 'fill_blank';
     const chosenOpt = !isBlank ? i.options.find((o) => o.id === r?.selected_option_id) : null;
-    const chosenText = isBlank ? getResponseText(r) : (chosenOpt ? chosenOpt.text : null);
-    const correctText = isBlank ? i.correct_answer : i.options.find((o) => o.correct).text;
+    const chosenText = isBlank ? (r?.answer_text ?? getResponseText(r)) : (chosenOpt ? chosenOpt.text : null);
+    const acceptedAnswers = isBlank
+      ? (i.options || []).filter((o) => o.correct).map((o) => o.text)
+      : [];
+    const correctText = isBlank
+      ? (acceptedAnswers[0] || i.correct_answer || '')
+      : ((i.options || []).find((o) => o.correct)?.text || '');
     const flag = flags.find((f) => f.item_id === i.id);
     const tax = flag && db.taxonomy.find((t) => t.code === flag.category);
     const visible = flag && flag.status !== 'overridden';           // teacher override hides the flag from the student
     return {
-      item_id: i.id, position: i.position, item_type: i.item_type || 'multiple_choice', stem: i.stem, system: i.system,
-      chosen: chosenText, correct_answer: correctText, is_correct: !!r?.is_correct,
+      item_id: i.id, position: i.position, item_type: typeOf(i), type: typeOf(i), stem: i.stem, system: i.system,
+      chosen: chosenText, correct_answer: correctText, accepted_answers: isBlank ? acceptedAnswers : undefined, is_correct: !!r?.is_correct,
       hint: !r?.is_correct ? (tax ? tax.hint : 'Check your work by substituting your answer into the equations.') : null,
       ai_explanation: visible && flag.ai_status === 'ai' ? flag.ai_explanation : null,
       confirmed_misconception: flag && flag.status === 'confirmed' ? tax.label : null,

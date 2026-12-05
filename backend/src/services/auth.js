@@ -3,9 +3,10 @@ const db = require('../db');
 const config = require('../config');
 const audit = require('./audit');
 const { HttpError } = require('../http');
-const { verifyPassword, hashPassword, signToken } = require('../security');
+const { verifyPassword, hashPassword, signToken, passwordProblems } = require('../security');
 
 const ROLES = ['student', 'teacher', 'admin'];
+const NAME_RE = /^[\p{L}\p{M}][\p{L}\p{M}\s'\u2019.\-]*$/u;
 const DUMMY_HASH = 'scrypt$00000000000000000000000000000000$' + '00'.repeat(64);
 
 function validateUserFields(p = {}, { partial = false, requireRole = false, requirePassword = false } = {}) {
@@ -18,18 +19,17 @@ function validateUserFields(p = {}, { partial = false, requireRole = false, requ
   };
   need(
     'full_name',
-    (v) =>
-      typeof v === 'string' &&
-      v.trim().length >= 2 &&
-      v.trim().length <= 100 &&
-      !/\d/.test(v) &&
-      /^[\p{L}\s'.-]+$/u.test(v.trim()),
-    'Full name must be 2-100 letters and cannot contain numbers.',
+    (v) => typeof v === 'string' && v.trim().length >= 2 && v.trim().length <= 100 && NAME_RE.test(v.trim()),
+    'Names can only contain letters, spaces, apostrophes, hyphens and periods (no numbers).',
   );
   need('username', (v) => typeof v === 'string' && /^[a-zA-Z0-9._-]{3,50}$/.test(v.trim()), 'Username: 3-50 letters, numbers, . _ -');
   need('email', (v) => typeof v === 'string' && /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(v.trim()) && v.length <= 100, 'Enter a valid email address.');
   if (requireRole) need('role', (v) => ROLES.includes(v), 'Choose a role.');
-  if (requirePassword) need('password', (v) => typeof v === 'string' && v.length >= 6 && v.length <= 100, 'Password must be 6-100 characters.');
+  if (requirePassword) {
+    const bad = passwordProblems(p.password);
+    if (bad.length) errors.password = `Password needs ${bad.join(', ')}.`;
+    else out.password = p.password;
+  }
   if (Object.keys(errors).length) throw new HttpError(400, 'Please fix the highlighted fields.', errors);
   return out;
 }
@@ -43,33 +43,48 @@ function assertUniqueUser(username, email, exceptId) {
   }
 }
 
-function assignUserClass(user, classId) {
+/** Students enroll in ONE class (classId). Teachers can teach SEVERAL (classIds = the full list they should teach). */
+function assignUserClass(user, classId, classIds) {
   if (user.role === 'student') {
     db.enrollments.all().filter((e) => e.student_id === user.id).forEach((e) => db.enrollments.remove(e.id));
     if (classId) {
       if (!db.classes.get(classId)) throw new HttpError(400, 'Unknown class.', { class_id: 'Unknown class.' });
       db.enrollments.insert({ class_id: classId, student_id: user.id });
     }
-  } else if (user.role === 'teacher' && classId) {
-    const cls = db.classes.get(classId);
-    if (!cls) throw new HttpError(400, 'Unknown class.', { class_id: 'Unknown class.' });
-    db.classes.update(classId, { teacher_id: user.id });
+  } else if (user.role === 'teacher') {
+    if (Array.isArray(classIds)) {
+      const wanted = [...new Set(classIds.filter(Boolean))];
+      if (wanted.some((id) => !db.classes.get(id))) throw new HttpError(400, 'Unknown class.', { class_ids: 'Unknown class.' });
+      // classes dropped from the list lose this teacher; classes in the list gain them
+      db.classes.filter((c) => c.teacher_id === user.id && !wanted.includes(c.id)).forEach((c) => db.classes.update(c.id, { teacher_id: null }));
+      wanted.forEach((id) => db.classes.update(id, { teacher_id: user.id }));
+    } else if (classId) {
+      const cls = db.classes.get(classId);
+      if (!cls) throw new HttpError(400, 'Unknown class.', { class_id: 'Unknown class.' });
+      db.classes.update(classId, { teacher_id: user.id });
+    }
   }
 }
 
 function publicUser(u) {
   if (!u) return null;
-  const studentClasses = db.enrollments.filter((e) => e.student_id === u.id).map((e) => db.classes.get(e.class_id)).filter(Boolean);
-  const teacherClasses = db.classes.filter((c) => c.teacher_id === u.id);
-  const allClasses = u.role === 'student' ? studentClasses : u.role === 'teacher' ? teacherClasses : [];
-  const cls = allClasses[0] || null;
+  const enr = db.enrollments.find((e) => e.student_id === u.id);
+  const studentClasses = db.enrollments.filter((e) => e.student_id === u.id)
+    .map((e) => db.classes.get(e.class_id)).filter(Boolean);
+  const taught = u.role === 'teacher' ? db.classes.filter((c) => c.teacher_id === u.id) : [];
+  const cls = enr ? db.classes.get(enr.class_id) : (u.role === 'teacher' ? taught[0] : null);
+  const allClasses = u.role === 'student' ? studentClasses : taught;
   return {
     id: u.id, full_name: u.full_name, username: u.username, email: u.email, role: u.role,
-    is_active: u.is_active, class_id: cls ? cls.id : null, class_name: cls ? cls.name : null,
+    is_active: u.is_active, class_id: cls ? cls.id : null,
+    class_name: taught.length ? taught.map((c) => c.name).join(', ') : cls ? cls.name : null,
     classes: allClasses.map((c) => ({ id: c.id, name: c.name })),
     locked: !!(u.locked_until && new Date(u.locked_until) > new Date()),
+    must_change_password: !!u.must_change_password,
   };
 }
+
+const tokenFor = (user) => signToken({ sub: user.id, role: user.role, tv: user.token_version || 0 }, config.jwtSecret, config.tokenTtlSec);
 
 async function login({ username, password, ip }) {
   const key = String(username || '').trim().toLowerCase();
@@ -105,13 +120,12 @@ async function login({ username, password, ip }) {
 
   db.users.update(user.id, { failed_attempts: 0, locked_until: null });
   audit.log('login_success', { userId: user.id, ip });
-  const token = signToken({ sub: user.id, role: user.role }, config.jwtSecret, config.tokenTtlSec);
-  return { token, user: publicUser(user) };
+  return { token: tokenFor(user), user: publicUser(user) };
 }
 
-/** Public self-registration: allows 'student' or 'teacher' (never 'admin'). */
-async function register({ full_name, username, email, password, role, class_id, ip }) {
-  const assignedRole = role === 'teacher' ? 'teacher' : 'student';
+/** Public student self-registration: always assigns role 'student'. */
+async function register({ full_name, username, email, password, class_id, ip }) {
+  const assignedRole = 'student';
   const f = validateUserFields({ full_name, username, email, password }, { requirePassword: true });
   assertUniqueUser(f.username, f.email);
 
@@ -130,12 +144,13 @@ async function register({ full_name, username, email, password, role, class_id, 
     is_active: true,
     failed_attempts: 0,
     locked_until: null,
+    must_change_password: false,
+    token_version: 0,
     created_at: new Date().toISOString(),
   });
   if (chosenClassId) assignUserClass(user, chosenClassId);
-  audit.log('user_registered', { userId: user.id, targetId: user.id, details: { username: f.username, role: assignedRole, class_id: chosenClassId }, ip });
-  const token = signToken({ sub: user.id, role: user.role }, config.jwtSecret, config.tokenTtlSec);
-  return { token, user: publicUser(user) };
+  audit.log('user_registered', { userId: user.id, targetId: user.id, details: { username: f.username, class_id: chosenClassId }, ip });
+  return { token: tokenFor(user), user: publicUser(user) };
 }
 
 async function updateProfile(user, body = {}) {
@@ -185,4 +200,38 @@ function forgotPassword({ username, ip }) {
   return { message: 'If the account exists, the Administrator has been notified and will reset your password.' };
 }
 
-module.exports = { login, register, updateProfile, forgotPassword, publicUser, validateUserFields, assertUniqueUser, assignUserClass };
+/** Self-service: the signed-in user changes their own password (also used to replace an admin-issued temporary one). */
+async function changePassword(user, { current_password, new_password }, ip) {
+  const errors = {};
+  if (!(await verifyPassword(String(current_password || ''), user.password_hash).catch(() => false))) {
+    audit.log('password_change_failed', { userId: user.id, ip });
+    errors.current_password = 'Current password is incorrect.';
+    throw new HttpError(400, 'Please fix the highlighted fields.', errors);
+  }
+  const bad = passwordProblems(new_password);
+  if (bad.length) errors.new_password = `Password needs ${bad.join(', ')}.`;
+  else if (new_password === current_password) errors.new_password = 'Choose a password different from the current one.';
+  if (Object.keys(errors).length) throw new HttpError(400, 'Please fix the highlighted fields.', errors);
+
+  db.users.update(user.id, {
+    password_hash: await hashPassword(new_password),
+    must_change_password: false,
+    token_version: (user.token_version || 0) + 1, // signs out all other sessions
+    failed_attempts: 0, locked_until: null,
+  });
+  audit.log('password_changed', { userId: user.id, targetId: user.id, ip });
+  const fresh = db.users.get(user.id);
+  return { token: tokenFor(fresh), user: publicUser(fresh) };
+}
+
+/** Self-service: edit own name and email. Username, role and class stay admin-managed. */
+function updateProfile(user, body) {
+  const f = validateUserFields({ full_name: body.full_name, email: body.email }, { partial: true });
+  if (!Object.keys(f).length) throw new HttpError(400, 'Nothing to update.');
+  if (f.email) assertUniqueUser(user.username, f.email, user.id);
+  db.users.update(user.id, f);
+  audit.log('profile_updated', { userId: user.id, targetId: user.id, details: { fields: Object.keys(f) } });
+  return publicUser(db.users.get(user.id));
+}
+
+module.exports = { changePassword, updateProfile, tokenFor, login, register, forgotPassword, publicUser, validateUserFields, assertUniqueUser, assignUserClass };

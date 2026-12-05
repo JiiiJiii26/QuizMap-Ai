@@ -106,6 +106,7 @@ export function AuthProvider({ children }) {
         refreshUser,
         showToast,
         refreshReference: loadReference,
+        updateUser: setUser,
       }}
     >
       {children}

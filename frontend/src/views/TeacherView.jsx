@@ -1,9 +1,10 @@
 import React, { useState, useEffect } from 'react';
 import { useAuth } from '../context/AuthContext';
-import { get, post, patch, when, heatStyle } from '../api';
+import { get, patch, when, heatStyle } from '../api';
 import { MathText, SystemDisplay } from '../components/MathDisplay';
 import { CompetencyBar } from '../components/CompetencyBar';
-import { Drawer, Modal } from '../components/Modal';
+import { Drawer } from '../components/Modal';
+import { ClassModal } from '../components/ClassModal';
 
 export function TeacherView({ activeSubTab = 'class-results' }) {
   const { taxonomy, showToast } = useAuth();
@@ -12,6 +13,8 @@ export function TeacherView({ activeSubTab = 'class-results' }) {
   const [selectedAssessmentId, setSelectedAssessmentId] = useState('');
   const [resultsData, setResultsData] = useState(null);
   const [loading, setLoading] = useState(true);
+  const [resultsError, setResultsError] = useState('');
+  const [isClassModalOpen, setIsClassModalOpen] = useState(false);
 
   // Review drawer state
   const [reviewStudentId, setReviewStudentId] = useState(null);
@@ -25,32 +28,34 @@ export function TeacherView({ activeSubTab = 'class-results' }) {
   const [compareLoading, setCompareLoading] = useState(false);
 
   // Class section modal & join requests
-  const [isClassModalOpen, setIsClassModalOpen] = useState(false);
   const [joinRequests, setJoinRequests] = useState([]);
   const [joinCode, setJoinCode] = useState('');
 
   // Load teacher classes
+  // `selectId`: class to select afterwards (e.g. one just created); otherwise keep the current one.
   const fetchClasses = async (selectId) => {
     try {
       const res = await get('/api/teacher/classes');
       const clsList = res.classes || [];
       setClasses(clsList);
       if (clsList.length > 0) {
-        const target = (selectId && clsList.find((c) => c.id === selectId)) || clsList.find((c) => c.id === selectedClassId) || clsList[0];
-        setSelectedClassId(target.id);
-        if (!selectedAssessmentId || selectId) {
-          const defaultAssessment =
-            target.assessments.find((a) => a.type === 'posttest') ||
-            target.assessments[0];
-          setSelectedAssessmentId(defaultAssessment ? defaultAssessment.id : '');
+        const keep = clsList.find((c) => c.id === (selectId || selectedClassId)) || clsList[0];
+        const changed = keep.id !== selectedClassId;
+        setSelectedClassId(keep.id);
+        // pick defaults on first load / class change; keep the user's choice if it is still valid
+        if (changed || !keep.assessments.some((a) => a.id === selectedAssessmentId)) {
+          const def = keep.assessments.find((a) => a.type === 'posttest') || keep.assessments[0];
+          setSelectedAssessmentId(def ? def.id : '');
         }
-        const pre = target.assessments.find((a) => a.type === 'pretest');
-        const postAss = target.assessments.find((a) => a.type === 'posttest');
-        if (pre && !preId) setPreId(pre.id);
-        if (postAss && !postId) setPostId(postAss.id);
+        if (changed || !keep.assessments.some((a) => a.id === preId)) {
+          setPreId(keep.assessments.find((a) => a.type === 'pretest')?.id || '');
+        }
+        if (changed || !keep.assessments.some((a) => a.id === postId)) {
+          setPostId(keep.assessments.find((a) => a.type === 'posttest')?.id || '');
+        }
       }
     } catch (err) {
-      console.error(err);
+      showToast(err.message);
     } finally {
       setLoading(false);
     }
@@ -61,18 +66,26 @@ export function TeacherView({ activeSubTab = 'class-results' }) {
   }, []);
 
   // Load class results when class or assessment changes
-  const loadClassResults = async () => {
-    if (!selectedClassId || !selectedAssessmentId) return;
-    setLoading(true);
+  // `quiet` = background refresh: no spinner, keep what is on screen while loading.
+  const loadClassResults = async (quiet = false) => {
+    if (!selectedClassId || !selectedAssessmentId) {
+      setResultsData(null);
+      setLoading(false);
+      return;
+    }
+    if (!quiet) setLoading(true);
     try {
       const data = await get(
         `/api/teacher/classes/${selectedClassId}/results?assessmentId=${selectedAssessmentId}`
       );
       setResultsData(data);
+      setResultsError('');
     } catch (err) {
-      console.error(err);
+      // never keep showing another assessment's numbers after a failed load
+      if (!quiet) setResultsData(null);
+      setResultsError(err.message);
     } finally {
-      setLoading(false);
+      if (!quiet) setLoading(false);
     }
   };
 
@@ -106,14 +119,19 @@ export function TeacherView({ activeSubTab = 'class-results' }) {
     }
   }, [selectedClassId, selectedAssessmentId, activeSubTab]);
 
+  // Keep results fresh: students may submit while this page is open (poll + refresh when the tab is shown again)
   useEffect(() => {
-    if (activeSubTab !== 'class-results') return;
-    const onFocus = () => {
-      loadClassResults();
+    if (activeSubTab !== 'class-results') return undefined;
+    const refresh = () => { if (!document.hidden && !reviewStudentId) loadClassResults(true); };
+    const timer = setInterval(refresh, 15000);
+    document.addEventListener('visibilitychange', refresh);
+    window.addEventListener('focus', refresh);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener('visibilitychange', refresh);
+      window.removeEventListener('focus', refresh);
     };
-    window.addEventListener('focus', onFocus);
-    return () => window.removeEventListener('focus', onFocus);
-  }, [selectedClassId, selectedAssessmentId, activeSubTab]);
+  }, [selectedClassId, selectedAssessmentId, activeSubTab, reviewStudentId]);
 
   // Load student detail drawer
   const openReviewDrawer = async (studentId) => {
@@ -176,30 +194,31 @@ export function TeacherView({ activeSubTab = 'class-results' }) {
     );
   }
 
+  const classModal = (
+    <ClassModal
+      isOpen={isClassModalOpen}
+      onClose={() => setIsClassModalOpen(false)}
+      onCreated={async (c) => {
+        setIsClassModalOpen(false);
+        showToast(`Class "${c.name}" created.`);
+        await fetchClasses(c.id);
+      }}
+    />
+  );
+
   if (classes.length === 0) {
     return (
-      <>
-        <div className="card empty stack" style={{ alignItems: 'center' }}>
-          <div>You have no assigned classes yet. Create a class section or ask the Administrator to assign you to one.</div>
-          <button className="btn primary" onClick={() => setIsClassModalOpen(true)}>
-            New Class Section
-          </button>
-        </div>
-        <TeacherClassModal
-          isOpen={isClassModalOpen}
-          onClose={() => setIsClassModalOpen(false)}
-          onSaved={(created) => {
-            setIsClassModalOpen(false);
-            showToast('Class section created.');
-            fetchClasses(created.id);
-          }}
-        />
-      </>
+      <div className="card empty stack">
+        <div>You have no classes yet. Create a class section, or ask the Administrator to assign you to one.</div>
+        <div><button className="btn primary" onClick={() => setIsClassModalOpen(true)}>Create class</button></div>
+        {classModal}
+      </div>
     );
   }
 
   return (
     <div className="stack">
+      {classModal}
       {/* ---------------- SUB-TAB: CLASS RESULTS ---------------- */}
       {activeSubTab === 'class-results' && (
         <>
@@ -237,9 +256,11 @@ export function TeacherView({ activeSubTab = 'class-results' }) {
                 onChange={(e) => {
                   setSelectedClassId(e.target.value);
                   const cls = classes.find((c) => c.id === e.target.value);
-                  if (cls && cls.assessments.length > 0) {
-                    setSelectedAssessmentId(cls.assessments[0].id);
-                  }
+                  // always reset: a class with no assessments must not keep the previous class's selection
+                  setSelectedAssessmentId(cls?.assessments[0]?.id || '');
+                  setPreId(cls?.assessments.find((a) => a.type === 'pretest')?.id || '');
+                  setPostId(cls?.assessments.find((a) => a.type === 'posttest')?.id || '');
+                  setResultsData(null);
                 }}
               >
                 {classes.map((c) => (
@@ -317,8 +338,12 @@ export function TeacherView({ activeSubTab = 'class-results' }) {
                       </button>
                     </div>
                   </div>
-                ))}
+              ))}
             </div>
+          )}
+          {resultsError && <div className="banner bad" role="alert">Could not load results: {resultsError}</div>}
+          {!selectedAssessmentId && !loading && (
+            <div className="card empty">This class has no assessments yet. Create one in the Item Bank.</div>
           )}
 
           {loading ? (
@@ -749,17 +774,6 @@ export function TeacherView({ activeSubTab = 'class-results' }) {
         </>
       )}
 
-      {/* ---------------- CLASS SECTION MODAL ---------------- */}
-      <TeacherClassModal
-        isOpen={isClassModalOpen}
-        onClose={() => setIsClassModalOpen(false)}
-        onSaved={(created) => {
-          setIsClassModalOpen(false);
-          showToast('Class section created.');
-          fetchClasses(created.id);
-        }}
-      />
-
       {/* ---------------- STUDENT REVIEW DRAWER ---------------- */}
       <Drawer isOpen={Boolean(reviewStudentId)} onClose={() => setReviewStudentId(null)}>
         {drawerLoading || !drawerData ? (
@@ -789,7 +803,7 @@ function StudentReviewDrawerContent({ data, taxonomy, onClose, onReload, showToa
   const [recTexts, setRecTexts] = useState({});
   const [busy, setBusy] = useState(false);
 
-  const { student, attempt, competencies, flags, review = [], recommendations, history } = data;
+  const { student, attempt, competencies, flags, recommendations, history, questions = [], summary } = data;
 
   const handleConfirmFlag = async (flagId) => {
     setBusy(true);
@@ -884,6 +898,45 @@ function StudentReviewDrawerContent({ data, taxonomy, onClose, onReload, showToa
           <CompetencyBar key={c.id} competency={c} />
         ))}
       </div>
+
+      {summary && (
+        <div className="card" style={{ marginTop: 14 }}>
+          <h3 style={{ marginBottom: 8 }}>All questions</h3>
+          <div className="row" style={{ gap: 6, flexWrap: 'wrap', marginBottom: 10 }}>
+            <span className="chip ok">{summary.correct} correct</span>
+            <span className="chip bad">{summary.wrong} wrong</span>
+            <span className={`chip ${summary.unanswered ? 'warn' : 'gray'}`}>{summary.unanswered} not answered</span>
+          </div>
+          {summary.unanswered > 0 && (
+            <div className="banner warn small" style={{ marginBottom: 10 }}>
+              {summary.unanswered} question(s) were left blank and scored zero. This is not the same as answering wrongly, so no misconception can be inferred for them.
+            </div>
+          )}
+          <div className="stack">
+            {questions.map((q) => (
+              <details key={q.item_id} className="review-item" open={q.status !== 'correct'}>
+                <summary>
+                  <b>Question {q.position}</b>{' '}
+                  <span className={`chip ${q.status === 'correct' ? 'ok' : q.status === 'wrong' ? 'bad' : 'warn'}`}>
+                    {q.status === 'correct' ? 'Correct' : q.status === 'wrong' ? 'Wrong' : 'Not answered'}
+                  </span>
+                </summary>
+                <div style={{ marginTop: 8 }}>{q.stem}</div>
+                <SystemDisplay lines={q.system} />
+                <div className="small" style={{ marginTop: 8 }}>
+                  Student answer: <MathText className="bold">{q.chosen ?? 'no answer'}</MathText>
+                  {q.status !== 'correct' && (
+                    <>
+                      {' '}• Correct answer: <MathText className="bold">{q.correct_answer}</MathText>
+                    </>
+                  )}
+                  {q.flag_label && <> • <span className="chip warn">{q.flag_label}</span></>}
+                </div>
+              </details>
+            ))}
+          </div>
+        </div>
+      )}
 
       <h3 style={{ margin: '20px 0 0' }}>
         Possible Misconceptions <span className="muted small">({flags.length})</span>
@@ -1098,50 +1151,6 @@ function StudentReviewDrawerContent({ data, taxonomy, onClose, onReload, showToa
         })
       )}
 
-      <h3 style={{ margin: '22px 0 0' }}>
-        All Questions <span className="muted small">({review.length})</span>
-      </h3>
-      <div className="small muted">
-        Full response breakdown including unanswered items.
-      </div>
-
-      {review.length === 0 ? (
-        <div className="card empty">No question responses recorded.</div>
-      ) : (
-        <div className="stack" style={{ marginTop: 10 }}>
-          {review.map((q) => (
-            <div
-              key={q.item_id}
-              className={`review-item ${q.is_correct ? 'right' : 'wrong'}`}
-              style={{ background: 'var(--card)' }}
-            >
-              <div className="row" style={{ justifyContent: 'space-between' }}>
-                <b>Question {q.position}</b>
-                <span className={`chip ${q.is_correct ? 'ok' : q.unanswered ? 'warn' : 'bad'}`}>
-                  {q.is_correct ? 'Correct' : q.unanswered ? 'Not answered' : 'Incorrect'}
-                </span>
-              </div>
-              <div className="small" style={{ marginTop: 6 }}>
-                {q.stem}
-              </div>
-              <SystemDisplay lines={q.system} />
-              <div className="small" style={{ marginTop: 6 }}>
-                Student answer:{' '}
-                <span className={q.unanswered ? 'muted' : ''}>
-                  {q.unanswered ? 'No answer provided' : <MathText className="bold">{q.chosen}</MathText>}
-                </span>
-                {!q.is_correct && (
-                  <>
-                    {' '}• Correct answer:{' '}
-                    <MathText className="bold">{q.correct_answer}</MathText>
-                  </>
-                )}
-              </div>
-            </div>
-          ))}
-        </div>
-      )}
-
       {history.length > 0 && (
         <div style={{ marginTop: 22 }}>
           <h3>Your Review Audit Trail</h3>
@@ -1229,76 +1238,5 @@ function ComparisonSvgChart({ students }) {
         );
       })}
     </svg>
-  );
-}
-
-function TeacherClassModal({ isOpen, onClose, onSaved }) {
-  const [name, setName] = useState('');
-  const [schoolYear, setSchoolYear] = useState('2026-2027');
-  const [errors, setErrors] = useState({});
-  const [saving, setSaving] = useState(false);
-
-  useEffect(() => {
-    if (isOpen) {
-      setName('');
-      setSchoolYear('2026-2027');
-      setErrors({});
-    }
-  }, [isOpen]);
-
-  const handleSubmit = async (e) => {
-    e.preventDefault();
-    setErrors({});
-    setSaving(true);
-    try {
-      const res = await post('/api/classes', {
-        name,
-        grade_level: 8,
-        school_year: schoolYear,
-      });
-      onSaved(res.class);
-    } catch (err) {
-      if (err.details) setErrors(err.details);
-      else setErrors({ form: err.message });
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  return (
-    <Modal isOpen={isOpen} onClose={onClose} title="New Class Section">
-      <form className="stack" onSubmit={handleSubmit} noValidate>
-        {errors.form && <div className="banner bad">{errors.form}</div>}
-
-        <div className={`field ${errors.name ? 'bad' : ''}`}>
-          <label>Section Name</label>
-          <input
-            value={name}
-            onChange={(e) => setName(e.target.value)}
-            placeholder="e.g. Grade 8 - St. Mark"
-            required
-          />
-          {errors.name && <div className="err">{errors.name}</div>}
-        </div>
-
-        <div className="field">
-          <label>School Year</label>
-          <input
-            value={schoolYear}
-            onChange={(e) => setSchoolYear(e.target.value)}
-            placeholder="2026-2027"
-          />
-        </div>
-
-        <div className="row" style={{ justifyContent: 'flex-end', marginTop: 12 }}>
-          <button type="button" className="btn" onClick={onClose}>
-            Cancel
-          </button>
-          <button type="submit" className="btn primary" disabled={saving}>
-            {saving ? <span className="spinner" /> : 'Create Section'}
-          </button>
-        </div>
-      </form>
-    </Modal>
   );
 }

@@ -2,6 +2,7 @@
 const db = require('../db');
 const audit = require('./audit');
 const { HttpError } = require('../http');
+const { normalize, sameAnswer } = require('./answers');
 
 function allowedClasses(user) {
   if (user.role === 'admin') return db.classes.all();
@@ -27,19 +28,22 @@ function setAssessmentShowResults(assessmentId, showResults) {
 
 function unpackItem(item) {
   const opts = Array.isArray(item.options) ? item.options : [];
-  if (opts.length === 1 && opts[0]?.id === '__fib__') {
+  const isLegacyFillBlank = opts.length === 1 && opts[0]?.id === '__fib__';
+  const type = item.type || item.item_type || (isLegacyFillBlank || item.correct_answer ? 'fill_blank' : opts[0]?.item_type === 'true_false' ? 'true_false' : 'multiple_choice');
+  if (isLegacyFillBlank) {
     return {
       ...item,
+      type: 'fill_blank',
       item_type: 'fill_blank',
       correct_answer: opts[0].text || '',
       options: [],
     };
   }
-  const type = opts[0]?.item_type === 'true_false' ? 'true_false' : 'multiple_choice';
   return {
     ...item,
+    type,
     item_type: type,
-    correct_answer: null,
+    correct_answer: type === 'fill_blank' ? (item.correct_answer || opts.find((o) => o.correct)?.text || '') : null,
     options: opts,
   };
 }
@@ -65,6 +69,7 @@ function present(item) {
   const a = db.assessments.get(u.assessment_id);
   const c = db.competencies.get(u.competency_id);
   return { ...u, assessment_title: a.title, competency_short: c.short, competency_code: c.code,
+    class_name: (db.classes.get(a.class_id) || {}).name || null,
     locked: !!db.attempts.find((t) => t.assessment_id === u.assessment_id) };
 }
 
@@ -78,8 +83,8 @@ const ITEM_TYPES = ['multiple_choice', 'true_false', 'fill_blank'];
 
 function validate(p) {
   const errors = {};
-  const itemType = p.item_type || 'multiple_choice';
-  if (!ITEM_TYPES.includes(itemType)) errors.item_type = 'Choose a valid question type.';
+  const itemType = p.type || p.item_type || 'multiple_choice';
+  if (!ITEM_TYPES.includes(itemType)) errors.type = 'Choose a valid question type.';
   const stem = typeof p.stem === 'string' ? p.stem.trim() : '';
   if (stem.length < 10 || stem.length > 400) errors.stem = 'Write the question (10-400 characters).';
   const system = Array.isArray(p.system) ? p.system.map((s) => String(s).trim()).filter(Boolean) : [];
@@ -88,36 +93,37 @@ function validate(p) {
   if (!db.assessments.get(p.assessment_id)) errors.assessment_id = 'Choose an assessment.';
   const points = Number(p.points ?? 1);
   if (!Number.isInteger(points) || points < 1 || points > 5) errors.points = 'Points must be 1-5.';
-
   let options = [];
-  let correctAnswer = null;
-
   if (itemType === 'fill_blank') {
-    const ans = typeof p.correct_answer === 'string' ? p.correct_answer.trim() : '';
-    if (ans.length < 1 || ans.length > 120) errors.correct_answer = 'Enter the expected answer (1-120 characters).';
-    options = [{ id: '__fib__', text: ans, correct: true, item_type: 'fill_blank' }];
-  } else {
     const raw = Array.isArray(p.options) ? p.options : [];
-    const opts = raw.map((o) => ({ text: String(o.text || '').trim(), correct: !!o.correct, code: o.code || null })).filter((o) => o.text);
-    const minOpts = itemType === 'true_false' ? 2 : 3;
-    const maxOpts = itemType === 'true_false' ? 2 : 5;
-    if (opts.length < minOpts || opts.length > maxOpts) {
-      errors.options = itemType === 'true_false' ? 'Provide True and False options.' : 'Provide 3-5 answer options.';
-    } else if (opts.filter((o) => o.correct).length !== 1) errors.options = 'Mark exactly one option as correct.';
-    else if (new Set(opts.map((o) => o.text)).size !== opts.length) errors.options = 'Options must be different from each other.';
+    const source = raw.length ? raw : [{ text: p.correct_answer, correct: true }];
+    const opts = source.map((o) => ({ text: String(o.text || '').trim(), correct: !!o.correct, code: o.code || o.misconception_code || null })).filter((o) => o.text);
+    const distinct = opts.every((o, i) => opts.findIndex((x) => sameAnswer(x.text, o.text)) === i);
+    if (!raw.length && (!opts[0]?.text || opts[0].text.length > 120)) errors.correct_answer = 'Enter the expected answer (1-120 characters).';
+    else if (opts.some((o) => o.text.length > 120)) errors.options = 'Answers must be 1-120 characters.';
+    else if (opts.length < 1 || opts.length > 8 || opts.filter((o) => o.correct).length < 1) errors.options = 'Give at least one accepted answer (and at most 8 answers in total).';
+    else if (opts.some((o) => !o.correct && !o.code)) errors.options = 'A known wrong answer needs a misconception tag (or remove it).';
+    else if (!distinct) errors.options = 'Answers must be different from each other.';
     else if (opts.some((o) => o.correct && o.code)) errors.options = 'The correct answer cannot carry a misconception tag.';
     else if (opts.some((o) => o.code && !db.taxonomy.find((t) => t.code === o.code))) errors.options = 'Unknown misconception tag.';
-    options = opts.map((o, i) => ({
-      id: 'ABCDE'[i],
-      text: o.text,
-      correct: o.correct,
-      misconception_code: o.code,
-      ...(itemType === 'true_false' && i === 0 ? { item_type: 'true_false' } : {}),
-    }));
+    options = opts.map((o, i) => ({ id: 'ABCDEFGH'[i], text: o.text, correct: o.correct, misconception_code: o.code }));
+  } else {
+    const raw = Array.isArray(p.options) ? p.options : [];
+    const opts = raw.map((o) => ({ text: String(o.text || '').trim(), correct: !!o.correct, code: o.code || o.misconception_code || null })).filter((o) => o.text);
+    const distinct = opts.every((o, i) => opts.findIndex((x) => sameAnswer(x.text, o.text)) === i);
+    if (itemType === 'multiple_choice' && (opts.length < 3 || opts.length > 5)) errors.options = 'Provide 3-5 answer options.';
+    else if (itemType === 'true_false' && (opts.length !== 2 || opts.map((o) => normalize(o.text)).sort().join() !== 'false,true')) errors.options = 'True/false items need exactly the options True and False.';
+    else if (opts.filter((o) => o.correct).length !== 1) errors.options = 'Mark exactly one option as correct.';
+    else if (!distinct) errors.options = 'Answers must be different from each other.';
+    else if (opts.some((o) => o.correct && o.code)) errors.options = 'The correct answer cannot carry a misconception tag.';
+    else if (opts.some((o) => o.code && !db.taxonomy.find((t) => t.code === o.code))) errors.options = 'Unknown misconception tag.';
+    options = opts.map((o, i) => ({ id: 'ABCDE'[i], text: o.text, correct: o.correct, misconception_code: o.code }));
   }
 
   if (Object.keys(errors).length) throw new HttpError(400, 'Please fix the highlighted fields.', errors);
   return {
+    type: itemType,
+    item_type: itemType,
     stem,
     system,
     competency_id: p.competency_id,

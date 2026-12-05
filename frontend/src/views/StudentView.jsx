@@ -1,10 +1,11 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { get, post, patch, when } from '../api';
 import { MathText, SystemDisplay } from '../components/MathDisplay';
 import { CompetencyBar } from '../components/CompetencyBar';
 import { Modal } from '../components/Modal';
 import { PasswordInput } from '../components/PasswordInput';
+import { nameError, passwordValid } from '../validation';
 
 export function StudentView({ activeSubTab = 'assessments' }) {
   const { user, refreshUser, showToast } = useAuth();
@@ -214,6 +215,7 @@ function AssessmentPlayer({ assessmentId, onFinished, onCancel }) {
   const [elapsed, setElapsed] = useState(0);
   const [showWarning, setShowWarning] = useState(false);
   const [errorBanner, setErrorBanner] = useState('');
+  const submittingRef = useRef(false);
 
   useEffect(() => {
     async function start() {
@@ -258,7 +260,8 @@ function AssessmentPlayer({ assessmentId, onFinished, onCancel }) {
     }
   };
 
-  const isAnswered = (val) => val !== undefined && val !== null && String(val).trim() !== '';
+  const hasAnswer = (val) => val !== undefined && val !== null && String(val).trim() !== '';
+  const isItemAnswered = (item) => hasAnswer(answers[item.id]);
 
   const handleSelectOption = (itemId, optionId) => {
     const next = { ...answers, [itemId]: optionId };
@@ -273,7 +276,10 @@ function AssessmentPlayer({ assessmentId, onFinished, onCancel }) {
   };
 
   const executeSubmit = async () => {
+    if (submittingRef.current) return; // ignore double clicks
+    submittingRef.current = true;
     setSubmitting(true);
+    setErrorBanner('');
     try {
       await post(`/api/attempts/${data.attempt_id}/submit`, { answers });
       try {
@@ -288,14 +294,15 @@ function AssessmentPlayer({ assessmentId, onFinished, onCancel }) {
           ? 'Connection lost. Your answers are saved on this device. Press Submit to retry.'
           : err.message
       );
+      submittingRef.current = false;
       setSubmitting(false);
     }
   };
 
   const handleSubmitClick = () => {
-    if (!data || submitting) return;
+    if (!data || submittingRef.current) return;
     const list = Array.isArray(data.items) ? data.items : [];
-    const answered = list.filter((i) => isAnswered(answers[i.id])).length;
+    const answered = list.filter(isItemAnswered).length;
     if (answered < list.length) {
       setShowWarning(true);
     } else {
@@ -337,7 +344,7 @@ function AssessmentPlayer({ assessmentId, onFinished, onCancel }) {
       </div>
     );
   }
-  const answeredCount = items.filter((i) => isAnswered(answers[i.id])).length;
+  const answeredCount = items.filter(isItemAnswered).length;
   const mins = String(Math.floor(elapsed / 60)).padStart(2, '0');
   const secs = String(elapsed % 60).padStart(2, '0');
 
@@ -373,7 +380,8 @@ function AssessmentPlayer({ assessmentId, onFinished, onCancel }) {
             <button
               key={it.id}
               type="button"
-              className={`${i === idx ? 'cur' : isAnswered(answers[it.id]) ? 'done' : ''}`}
+              className={`${i === idx ? 'cur' : isItemAnswered(it) ? 'done' : ''}`}
+              disabled={submitting}
               onClick={() => setIdx(i)}
             >
               {i + 1}
@@ -389,7 +397,7 @@ function AssessmentPlayer({ assessmentId, onFinished, onCancel }) {
         <h3 style={{ fontSize: '1.12rem', margin: '4px 0 6px' }}>{currentItem.stem}</h3>
         <SystemDisplay lines={currentItem.system} />
 
-        {currentItem.item_type === 'fill_blank' ? (
+        {(currentItem.type || currentItem.item_type) === 'fill_blank' ? (
           <div className="field" style={{ marginTop: 14, marginBottom: 0 }}>
             <label htmlFor={`fib-${currentItem.id}`}>Your Answer</label>
             <input
@@ -398,6 +406,7 @@ function AssessmentPlayer({ assessmentId, onFinished, onCancel }) {
               onChange={(e) => handleTextAnswer(currentItem.id, e.target.value)}
               placeholder="Type your answer here..."
               maxLength={120}
+              disabled={submitting}
             />
           </div>
         ) : (
@@ -409,6 +418,7 @@ function AssessmentPlayer({ assessmentId, onFinished, onCancel }) {
                   key={opt.id}
                   type="button"
                   className={`opt ${isSelected ? 'sel' : ''}`}
+                  disabled={submitting}
                   onClick={() => handleSelectOption(currentItem.id, opt.id)}
                 >
                   <span className="k">{'ABCDE'[k]}</span>
@@ -424,7 +434,7 @@ function AssessmentPlayer({ assessmentId, onFinished, onCancel }) {
         <button
           type="button"
           className="btn"
-          disabled={idx === 0}
+          disabled={idx === 0 || submitting}
           onClick={() => setIdx(Math.max(0, idx - 1))}
         >
           Back
@@ -435,6 +445,7 @@ function AssessmentPlayer({ assessmentId, onFinished, onCancel }) {
             <button
               type="button"
               className="btn primary"
+              disabled={submitting}
               onClick={() => setIdx(Math.min(items.length - 1, idx + 1))}
             >
               Next
@@ -447,10 +458,20 @@ function AssessmentPlayer({ assessmentId, onFinished, onCancel }) {
             disabled={submitting}
             onClick={handleSubmitClick}
           >
-            {submitting ? <span className="spinner" /> : 'Submit'}
+            {submitting ? <><span className="spinner" /> Submitting…</> : 'Submit'}
           </button>
         </div>
       </div>
+
+      {submitting && (
+        <div className="modal-bg" role="status" aria-live="polite">
+          <div className="modal" style={{ textAlign: 'center' }}>
+            <span className="spinner" style={{ width: 28, height: 28 }} />
+            <h3 style={{ marginTop: 12 }}>Submitting your answers…</h3>
+            <div className="muted small">Please keep this page open. This can take a few seconds.</div>
+          </div>
+        </div>
+      )}
 
       <Modal
         isOpen={showWarning}
@@ -685,10 +706,11 @@ function StudentProfileView({ user, refreshUser, showToast }) {
     setErrors({});
 
     const nextErrs = {};
-    if (/\d/.test(fullName)) nextErrs.full_name = 'Full name cannot contain numbers.';
+    const fullNameError = nameError(fullName);
+    if (fullNameError) nextErrs.full_name = fullNameError;
     if (newPassword || currentPassword) {
       if (!currentPassword) nextErrs.current_password = 'Enter your current password.';
-      if (newPassword.length < 6) nextErrs.new_password = 'New password must be at least 6 characters.';
+      if (!passwordValid(newPassword)) nextErrs.new_password = 'Password needs at least 8 characters, a letter and a number.';
       if (newPassword !== confirmNewPassword) nextErrs.confirm_new_password = 'Passwords do not match.';
     }
     if (Object.keys(nextErrs).length > 0) {
@@ -698,11 +720,10 @@ function StudentProfileView({ user, refreshUser, showToast }) {
 
     setSaving(true);
     try {
-      await patch('/api/auth/profile', {
-        full_name: fullName,
-        email,
-        ...(newPassword ? { current_password: currentPassword, new_password: newPassword } : {}),
-      });
+      await patch('/api/auth/profile', { full_name: fullName, email });
+      if (newPassword) {
+        await post('/api/auth/change-password', { current_password: currentPassword, new_password: newPassword });
+      }
       await refreshUser();
       setCurrentPassword('');
       setNewPassword('');

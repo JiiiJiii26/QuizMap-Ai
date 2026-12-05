@@ -25,6 +25,7 @@ let pendingReset = false;
 let writeQueue = Promise.resolve();
 let lastSyncAt = 0;
 let syncPromise = null;
+let writeErrors = [];
 
 const useSupabase = () => !process.env.DB_FILE && Boolean(config.supabase.url && config.supabase.serviceKey);
 
@@ -70,6 +71,7 @@ async function sbFetch(method, relPath, { body, prefer } = {}) {
 function enqueue(fn) {
   writeQueue = writeQueue.then(fn).catch((err) => {
     console.error('[supabase sync error]', err.message);
+    writeErrors.push(err.message); // surfaced to the request by flush() instead of being silently lost
   });
   return writeQueue;
 }
@@ -187,8 +189,20 @@ function reset() {
   pendingReset = true;
 }
 
+/**
+ * Wait for queued Supabase writes. If any write was rejected, re-sync the cache from the database
+ * (so this server does not keep data that was never saved) and throw, so the caller gets a real error
+ * instead of a fake success.
+ */
 async function flush() {
   await writeQueue;
+  if (!writeErrors.length) return;
+  const failed = writeErrors;
+  writeErrors = [];
+  try { await enqueue(loadFromSupabase); } catch { /* best effort */ }
+  const err = new Error(`Database write failed: ${failed[0]}`);
+  err.code = 'DB_WRITE_FAILED';
+  throw err;
 }
 
 /** Run fn with writes deferred, then save once (used by the seeder). */
@@ -214,6 +228,20 @@ function repo(name) {
     get: (id) => data[name].find((r) => r.id === id),
     find: (pred) => data[name].find(pred),
     filter: (pred) => data[name].filter(pred),
+    /** One round-trip for many rows (every row must have the same keys). */
+    insertMany(rows) {
+      const recs = rows.map((row) => ({ id: crypto.randomUUID(), ...row }));
+      if (!recs.length) return recs;
+      data[name].push(...recs);
+      if (!batching) {
+        if (useSupabase()) {
+          enqueue(() => sbFetch('POST', name, { body: recs, prefer: 'return=minimal' }));
+        } else {
+          saveFile();
+        }
+      }
+      return recs;
+    },
     insert(row) {
       const rec = { id: crypto.randomUUID(), ...row };
       data[name].push(rec);

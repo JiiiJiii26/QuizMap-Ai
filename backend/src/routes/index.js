@@ -5,6 +5,7 @@ const { route, auth, rateLimitLogin, HttpError } = require('../http');
 const { verifyToken } = require('../security');
 const { seed } = require('../seed');
 const authSvc = require('../services/auth');
+const classesSvc = require('../services/classes');
 const users = require('../services/users');
 const assessment = require('../services/assessment');
 const analytics = require('../services/analytics');
@@ -39,37 +40,28 @@ route('POST', '/api/auth/logout', (ctx) => {
   ctx.setCookie.push(cookie('', 0));
   return { ok: true };
 });
-route('GET', '/api/auth/me', auth(), (ctx) => ({ user: authSvc.publicUser(ctx.user) }));
-route('PATCH', '/api/auth/profile', auth(), (ctx) => authSvc.updateProfile(ctx.user, ctx.body));
+route('GET', '/api/auth/me', auth.allowTemp(), (ctx) => ({ user: authSvc.publicUser(ctx.user) }));
+route('PATCH', '/api/auth/profile', auth(), async (ctx) => ({ user: await authSvc.updateProfile(ctx.user, ctx.body) }));
+route('POST', '/api/auth/change-password', auth.allowTemp(), async (ctx) => {
+  const { token, user } = await authSvc.changePassword(ctx.user, ctx.body, ctx.ip);
+  ctx.setCookie.push(cookie(token, config.tokenTtlSec));
+  return { user };
+});
 route('POST', '/api/auth/forgot', (ctx) => authSvc.forgotPassword({ username: ctx.body.username, ip: ctx.ip }));
 
 // ---------- Module 1: administrator ----------
-route('GET', '/api/admin/users', auth('admin'), () => ({ users: users.list(), classes: db.classes.all().map((c) => ({ id: c.id, name: c.name })) }));
+route('GET', '/api/admin/users', auth('admin'), () => ({
+  users: users.list(), classes: classesSvc.list(),
+  teachers: db.users.filter((u) => u.role === 'teacher' && u.is_active).map((u) => ({ id: u.id, full_name: u.full_name })),
+}));
+route('POST', '/api/classes', auth('admin', 'teacher'), (ctx) => ({ class: classesSvc.create(ctx.user, ctx.body) }));
 route('POST', '/api/admin/users', auth('admin'), (ctx) => users.create(ctx.user, ctx.body));
 route('PATCH', '/api/admin/users/:id', auth('admin'), (ctx) => ({ user: users.update(ctx.user, ctx.params.id, ctx.body) }));
 route('POST', '/api/admin/users/:id/status', auth('admin'), (ctx) => ({ user: users.setActive(ctx.user, ctx.params.id, !!ctx.body.active) }));
 route('POST', '/api/admin/users/:id/reset-password', auth('admin'), (ctx) => users.resetPassword(ctx.user, ctx.params.id));
 route('GET', '/api/admin/audit', auth('admin'), () => ({
-  logs: db.audit.all().slice(-150).reverse().map((l) => {
-    const actor = l.user_id ? db.users.get(l.user_id)?.username || null : null;
-    const targetUser = l.target_id ? db.users.get(l.target_id) : null;
-    const targetClass = !targetUser && l.target_id ? db.classes.get(l.target_id) : null;
-    const targetAssessment = !targetUser && !targetClass && l.target_id ? db.assessments.get(l.target_id) : null;
-    const targetLabel = targetUser
-      ? `user: ${targetUser.username}`
-      : targetClass
-      ? `class: ${targetClass.name}`
-      : targetAssessment
-      ? `assessment: ${targetAssessment.title}`
-      : null;
-    return {
-      ...l,
-      user: actor,
-      target_label: targetLabel,
-    };
-  }),
+  logs: db.audit.all().slice(-300).reverse().map(audit.describe),
 }));
-route('POST', '/api/classes', auth('teacher', 'admin'), (ctx) => users.createClass(ctx.user, ctx.body));
 route('GET', '/api/admin/system', auth('admin'), () => ({
   ai: ai.status(),
   counts: { users: db.users.all().length, attempts: db.attempts.all().length, flags: db.flags.all().length, audit: db.audit.all().length },

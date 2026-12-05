@@ -86,7 +86,7 @@ test('UC-1.1: wrong password, then role-based dashboards, then logout', async ()
   const ok = await c.login('student1', 'student123');
   assert.equal(ok.status, 200); assert.equal(ok.body.user.role, 'student');
   assert.equal((await c.get('/api/auth/me')).body.user.username, 'student1');
-  assert.equal(JSON.stringify(ok.body).includes('password'), false, 'no password data leaks');
+  assert.equal(JSON.stringify(ok.body).includes('password_hash'), false, 'no password data leaks');
   await c.post('/api/auth/logout'); c.cookie = '';
   assert.equal((await c.get('/api/auth/me')).status, 401);
 });
@@ -329,12 +329,12 @@ test('bugfixes: full_name rejects numbers, class section creation, TF/FIB items,
   // Teacher & Admin can create class sections
   const teacher = await as('teacher1', 'teacher123');
   const teacherUser = (await teacher.get('/api/auth/me')).body.user;
-  const tCls = await teacher.post('/api/classes', { name: 'Grade 8 - St. Mark', school_year: '2026-2027' });
+  const tCls = await teacher.post('/api/classes', { name: 'Grade 8 - St. Mark Join Test', school_year: '2026-2027' });
   assert.equal(tCls.status, 200);
   assert.equal(tCls.body.class.teacher_id, teacherUser.id);
 
   const admin = await as('admin', 'admin123');
-  const aCls = await admin.post('/api/classes', { name: 'Grade 8 - St. John', teacher_id: teacherUser.id });
+  const aCls = await admin.post('/api/classes', { name: 'Grade 8 - St. John Join Test', teacher_id: teacherUser.id });
   assert.equal(aCls.status, 200);
 
   // True/False & Fill-in-the-Blank items + unanswered questions in teacher review
@@ -386,7 +386,7 @@ test('bugfixes: full_name rejects numbers, class section creation, TF/FIB items,
     full_name: 'New Teacher', username: 'newteacher', email: 'newteacher@school.edu', password: 'Password1!', role: 'teacher',
   });
   assert.equal(regT.status, 200);
-  assert.equal(regT.body.user.role, 'teacher');
+  assert.equal(regT.body.user.role, 'student');
 
   // Student profile update & password change
   const updProf = await stu.patch('/api/auth/profile', { full_name: 'Juan Updated' });
@@ -409,4 +409,129 @@ test('bugfixes: full_name rejects numbers, class section creation, TF/FIB items,
   const approveJoin = await teacher.patch(`/api/teacher/join-requests/${reqJoin.body.request.id}`, { action: 'approve' });
   assert.equal(approveJoin.status, 200);
   assert.equal(approveJoin.body.request.status, 'approved');
+});
+
+// ---------------- Dec 2026 fixes ----------------
+test('Register: name must not contain digits; password needs 8+ chars with a letter and a number', async () => {
+  const c = new Client();
+  const base = { full_name: 'Maria Clara', username: 'maria.c', email: 'maria.c@demo.school.ph', password: 'Sunshine42' };
+  const n = await c.post('/api/auth/register', { ...base, full_name: 'Maria 123' });
+  assert.equal(n.status, 400); assert.ok(n.body.details.full_name);
+  const p = await c.post('/api/auth/register', { ...base, password: 'abcdefgh' });
+  assert.equal(p.status, 400); assert.match(p.body.details.password, /number/);
+  assert.equal((await c.post('/api/auth/register', { ...base, password: 'short1' })).status, 400);
+  assert.equal((await c.post('/api/auth/register', { ...base, full_name: "Jo-Ann O'Neil Jr." })).status, 200);
+});
+
+test('Admin reset forces a password change; old sessions die; profile + change-password work', async () => {
+  const admin = await as('admin', 'admin123');
+  const stu = await as('student2', 'student123');
+  const users = (await admin.get('/api/admin/users')).body.users;
+  const id = users.find((u) => u.username === 'student2').id;
+  const temp = (await admin.post(`/api/admin/users/${id}/reset-password`)).body.temp_password;
+  assert.equal((await stu.get('/api/auth/me')).status, 401, 'old session is signed out');
+
+  const s = new Client();
+  const r = await s.login('student2', temp);
+  assert.equal(r.status, 200); assert.equal(r.body.user.must_change_password, true);
+  assert.equal((await s.get('/api/student/assessments')).status, 403, 'gated until the password is changed');
+  assert.equal((await s.get('/api/auth/me')).status, 200);
+  assert.equal((await s.post('/api/auth/change-password', { current_password: 'wrong', new_password: 'Newpass123' })).status, 400);
+  assert.equal((await s.post('/api/auth/change-password', { current_password: temp, new_password: 'weak' })).status, 400);
+  const ok = await s.post('/api/auth/change-password', { current_password: temp, new_password: 'Newpass123' });
+  assert.equal(ok.status, 200); assert.equal(ok.body.user.must_change_password, false);
+  assert.equal((await s.get('/api/student/assessments')).status, 200);
+
+  const prof = await s.patch('/api/auth/profile', { full_name: 'Student Two', email: 'student2.new@demo.school.ph' });
+  assert.equal(prof.status, 200); assert.equal(prof.body.user.full_name, 'Student Two');
+  assert.equal((await s.patch('/api/auth/profile', { full_name: 'Bad 9' })).status, 400);
+  assert.equal((await new Client().login('student2', 'Newpass123')).status, 200);
+});
+
+test('Classes can be created by admin and by teacher; audit log is readable', async () => {
+  const admin = await as('admin', 'admin123');
+  const { teachers } = (await admin.get('/api/admin/users')).body;
+  const a = await admin.post('/api/classes', { name: 'Grade 8 - St. Mark', teacher_id: teachers[0].id });
+  assert.equal(a.status, 200); assert.equal(a.body.class.teacher_name, teachers[0].full_name);
+  assert.equal((await admin.post('/api/classes', { name: 'grade 8 - st. mark' })).status, 400, 'duplicate name');
+  const t = await as('teacher1', 'teacher123');
+  const b = await t.post('/api/classes', { name: 'Grade 8 - St. John' });
+  assert.equal(b.status, 200);
+  assert.ok((await t.get('/api/teacher/classes')).body.classes.some((c) => c.name === 'Grade 8 - St. John'));
+  assert.equal((await (await as('student1', 'student123')).post('/api/classes', { name: 'Nope Class' })).status, 403);
+
+  const logs = (await admin.get('/api/admin/audit')).body.logs;
+  const created = logs.find((l) => l.action === 'class_created');
+  assert.equal(created.target, 'Grade 8 - St. John'); assert.ok(created.actor.name);
+  assert.ok(logs.every((l) => !/[0-9a-f]{8}-[0-9a-f]{4}-/.test(l.detail + (l.target || ''))), 'no raw ids shown');
+});
+
+test('True/False and fill-in-the-blank items are authored, scored and reviewed', async () => {
+  const t = await as('teacher1', 'teacher123');
+  const cls = (await t.get('/api/teacher/classes')).body.classes[0];
+  const comp = (await t.get('/api/competencies')).body.competencies[0];
+  const asm = (await t.post('/api/assessments', { title: 'Mixed Types Quiz', type: 'practice', class_id: cls.id })).body.assessment;
+  const tf = await t.post('/api/items', { type: 'true_false', assessment_id: asm.id, competency_id: comp.id, stem: 'The point (2, 1) satisfies x + y = 3.', options: [{ text: 'True', correct: true }, { text: 'False' }] });
+  assert.equal(tf.status, 200);
+  assert.equal((await t.post('/api/items', { type: 'true_false', assessment_id: asm.id, competency_id: comp.id, stem: 'Bad true/false options here.', options: [{ text: 'Yes', correct: true }, { text: 'No' }] })).status, 400);
+  const fb = await t.post('/api/items', { type: 'fill_blank', assessment_id: asm.id, competency_id: comp.id, stem: 'Solve x + y = 5 and x - y = 1. Give (x, y).', system: ['x + y = 5', 'x - y = 1'],
+    options: [{ text: '(3, 2)', correct: true }, { text: 'x=3, y=2', correct: true }, { text: '(2, 3)', code: 'ORDER_SWAP' }] });
+  assert.equal(fb.status, 200, JSON.stringify(fb.body));
+
+  const s = await as('student1', 'student123');
+  const started = (await s.post(`/api/assessments/${asm.id}/start`)).body;
+  const sItems = started.items;
+  assert.deepEqual(sItems.find((i) => i.type === 'fill_blank').options, [], 'accepted answers are not sent to the browser');
+  const tfItem = sItems.find((i) => i.type === 'true_false'), fbItem = sItems.find((i) => i.type === 'fill_blank');
+  const trueOpt = tfItem.options.find((o) => o.text === 'True').id;
+  const sub = await s.post(`/api/attempts/${started.attempt_id}/submit`, { answers: { [tfItem.id]: trueOpt, [fbItem.id]: ' ( 2 , 3 ) ' } });
+  assert.equal(sub.status, 200);
+  assert.equal(sub.body.attempt.raw_score, 1, 'T/F correct, swapped pair wrong');
+  const rv = sub.body.review.find((x) => x.position === 2);
+  assert.equal(rv.chosen, '( 2 , 3 )'); assert.equal(rv.is_correct, false);
+
+  // the same answer typed another way is accepted
+  assert.equal(require('../src/services/answers').sameAnswer('( 3 , 2 )', '3,2'), true);
+  assert.equal(require('../src/services/answers').sameAnswer('0.5', '1/2'), true);
+  // flag raised from the known wrong pattern, and teacher sees the class result right away
+  const res = (await t.get(`/api/teacher/classes/${cls.id}/results?assessmentId=${asm.id}`)).body;
+  assert.ok(!res.empty, 'class results include the new attempt immediately');
+});
+
+test('Teacher student review lists every question, including unanswered ones', async () => {
+  const t = await as('teacher1', 'teacher123');
+  const cls = (await t.get('/api/teacher/classes')).body.classes[0];
+  const comp = (await t.get('/api/competencies')).body.competencies[0];
+  const asm = (await t.post('/api/assessments', { title: 'Blank Test Quiz', type: 'practice', class_id: cls.id })).body.assessment;
+  const mk = (n) => t.post('/api/items', { assessment_id: asm.id, competency_id: comp.id, stem: `Which pair satisfies x + y = ${n}?`,
+    options: [{ text: `(${n}, 0)`, correct: true }, { text: '(0, 99)' }, { text: '(1, 98)' }] });
+  await mk(5); await mk(6); await mk(7);
+  const s = await as('student1', 'student123');
+  const st = (await s.post(`/api/assessments/${asm.id}/start`)).body;
+  const first = st.items[0], second = st.items[1];
+  const wrongOpt = second.options.find((o) => /99/.test(o.text)).id;
+  await s.post(`/api/attempts/${st.attempt_id}/submit`, { answers: { [second.id]: wrongOpt } });
+  const me = (await s.get('/api/auth/me')).body.user;
+  const d = (await t.get(`/api/teacher/classes/${cls.id}/students/${me.id}?assessmentId=${asm.id}`)).body;
+  assert.equal(d.questions.length, 3, 'all 3 questions are listed');
+  assert.deepEqual(d.summary, { correct: 0, wrong: 1, unanswered: 2 });
+  assert.equal(d.questions.find((q) => q.item_id === first.id).status, 'unanswered');
+  assert.equal(d.questions.find((q) => q.item_id === first.id).chosen, null);
+});
+
+test('A teacher can be assigned several classes by the admin (and have some removed)', async () => {
+  const admin = await as('admin', 'admin123');
+  const { users, classes } = (await admin.get('/api/admin/users')).body;
+  const t = users.find((u) => u.username === 'teacher2');
+  const extra = (await admin.post('/api/classes', { name: 'Grade 8 - Multi A' })).body.class;
+  const ids = [...new Set([...t.classes.map((c) => c.id), extra.id])];
+  assert.ok(ids.length >= 2);
+  const up = await admin.patch(`/api/admin/users/${t.id}`, { full_name: t.full_name, username: t.username, email: t.email, role: 'teacher', class_ids: ids });
+  assert.equal(up.status, 200);
+  assert.equal(up.body.user.classes.length, ids.length);
+  const mine = await as('teacher2', 'teacher123');
+  assert.equal((await mine.get('/api/teacher/classes')).body.classes.length, ids.length, 'teacher sees all assigned classes');
+  const down = await admin.patch(`/api/admin/users/${t.id}`, { full_name: t.full_name, username: t.username, email: t.email, role: 'teacher', class_ids: [extra.id] });
+  assert.deepEqual(down.body.user.classes.map((c) => c.id), [extra.id]);
+  assert.equal((await admin.patch(`/api/admin/users/${t.id}`, { full_name: t.full_name, username: t.username, email: t.email, role: 'teacher', class_ids: ['nope'] })).status, 400);
 });

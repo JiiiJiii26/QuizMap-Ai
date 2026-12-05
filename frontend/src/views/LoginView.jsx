@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { get, post } from '../api';
 import { PasswordInput } from '../components/PasswordInput';
+import { nameError, passwordValid } from '../validation';
 
 export function LoginView() {
   const { login, register } = useAuth();
@@ -10,7 +11,6 @@ export function LoginView() {
   const [password, setPassword] = useState('');
   const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
-  const [role, setRole] = useState('student');
   const [classId, setClassId] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [classes, setClasses] = useState([]);
@@ -45,21 +45,14 @@ export function LoginView() {
     setFieldErrors({});
 
     if (mode === 'register') {
-      const nextErrs = {};
-      if (!fullName.trim() || fullName.trim().length < 2) {
-        nextErrs.full_name = 'Enter your full name (2-100 characters).';
-      } else if (/\d/.test(fullName)) {
-        nextErrs.full_name = 'Full name cannot contain numbers.';
-      }
-      if (password.length < 6) {
-        nextErrs.password = 'Password must be at least 6 characters.';
-      }
-      if (password !== confirmPassword) {
-        nextErrs.confirmPassword = 'Passwords do not match.';
-      }
-      if (Object.keys(nextErrs).length > 0) {
+      const errs = {};
+      const ne = nameError(fullName);
+      if (ne) errs.full_name = ne;
+      if (!passwordValid(password)) errs.password = 'Password needs at least 8 characters, a letter and a number.';
+      if (password !== confirmPassword) errs.confirmPassword = 'Passwords do not match.';
+      if (Object.keys(errs).length) {
         setError('Please fix the highlighted fields.');
-        setFieldErrors(nextErrs);
+        setFieldErrors(errs);
         return;
       }
       setLoading(true);
@@ -68,8 +61,7 @@ export function LoginView() {
           full_name: fullName,
           username,
           email,
-          role,
-          class_id: role === 'student' ? classId : null,
+          class_id: classId || null,
           password,
         });
       } catch (err) {
@@ -145,7 +137,7 @@ export function LoginView() {
               <div className="muted small">
                 {mode === 'login'
                   ? 'Sign in with your QuizMap AI account.'
-                  : 'Register as a student or teacher in QuizMap AI.'}
+                  : 'Register as a student in QuizMap AI.'}
               </div>
             </div>
             <button
@@ -171,13 +163,9 @@ export function LoginView() {
                   id="fullName"
                   value={fullName}
                   onChange={(e) => {
-                    const val = e.target.value;
-                    setFullName(val);
-                    if (/\d/.test(val)) {
-                      setFieldErrors((prev) => ({ ...prev, full_name: 'Full name cannot contain numbers.' }));
-                    } else if (fieldErrors.full_name) {
-                      setFieldErrors((prev) => ({ ...prev, full_name: '' }));
-                    }
+                    setFullName(e.target.value);
+                    // live feedback: only complain once the user has typed something
+                    setFieldErrors((f) => ({ ...f, full_name: e.target.value ? nameError(e.target.value) : '' }));
                   }}
                   autoComplete="name"
                   required
@@ -200,38 +188,24 @@ export function LoginView() {
               </div>
 
               <div className="field">
-                <label htmlFor="regRole">Account Role</label>
+                <label htmlFor="classId">Class section</label>
                 <select
-                  id="regRole"
-                  value={role}
-                  onChange={(e) => setRole(e.target.value)}
+                  id="classId"
+                  value={classId}
+                  onChange={(e) => setClassId(e.target.value)}
                 >
-                  <option value="student">Student</option>
-                  <option value="teacher">Teacher</option>
+                  {classes.length === 0 ? (
+                    <option value="">Default class</option>
+                  ) : (
+                    classes.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.name}
+                      </option>
+                    ))
+                  )}
                 </select>
+                {fieldErrors.class_id && <div className="small" style={{ color: 'var(--bad)' }}>{fieldErrors.class_id}</div>}
               </div>
-
-              {role === 'student' && (
-                <div className="field">
-                  <label htmlFor="classId">Class section</label>
-                  <select
-                    id="classId"
-                    value={classId}
-                    onChange={(e) => setClassId(e.target.value)}
-                  >
-                    {classes.length === 0 ? (
-                      <option value="">Default class</option>
-                    ) : (
-                      classes.map((c) => (
-                        <option key={c.id} value={c.id}>
-                          {c.name}
-                        </option>
-                      ))
-                    )}
-                  </select>
-                  {fieldErrors.class_id && <div className="small" style={{ color: 'var(--bad)' }}>{fieldErrors.class_id}</div>}
-                </div>
-              )}
             </>
           )}
 
@@ -257,8 +231,8 @@ export function LoginView() {
               autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
               required
             />
-            {fieldErrors.password && <div className="small" style={{ color: 'var(--bad)' }}>{fieldErrors.password}</div>}
             {mode === 'register' && <PasswordStrength password={password} />}
+            {fieldErrors.password && <div className="small" style={{ color: 'var(--bad)' }}>{fieldErrors.password}</div>}
           </div>
 
           {mode === 'register' && (
@@ -334,7 +308,7 @@ export function LoginView() {
 
 function PasswordStrength({ password }) {
   const checks = [
-    { ok: password.length >= 8, label: 'At least 8 characters (min. 6)' },
+    { ok: password.length >= 8, label: 'At least 8 characters' },
     { ok: /[a-z]/.test(password) && /[A-Z]/.test(password), label: 'Uppercase & lowercase letters' },
     { ok: /\d/.test(password), label: 'At least one number' },
     { ok: /[^a-zA-Z0-9]/.test(password), label: 'Special character (e.g. !@#$)' },
