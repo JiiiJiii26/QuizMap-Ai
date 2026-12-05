@@ -324,39 +324,3 @@ export function LoginView() {
   );
 }
 
-function PasswordStrength({ password }) {
-  const checks = [
-    { ok: password.length >= 8, label: 'At least 8 characters (min. 6)' },
-    { ok: /[a-z]/.test(password) && /[A-Z]/.test(password), label: 'Uppercase & lowercase letters' },
-    { ok: /\d/.test(password), label: 'At least one number' },
-    { ok: /[^a-zA-Z0-9]/.test(password), label: 'Special character (e.g. !@#$)' },
-  ];
-  const score = checks.filter((c) => c.ok).length;
-  const levels = [
-    { label: 'Very Weak', color: 'var(--bad)' },
-    { label: 'Weak', color: 'var(--bad)' },
-    { label: 'Fair', color: 'var(--warn)' },
-    { label: 'Good', color: 'var(--primary)' },
-    { label: 'Strong', color: 'var(--ok)' },
-  ];
-  const level = password ? levels[score] : { label: 'Enter a password', color: 'var(--muted)' };
-
-  return (
-    <div style={{ marginTop: 8, padding: '8px 10px', borderRadius: 8, background: 'var(--bg)', border: '1px solid var(--line)' }}>
-      <div className="row small" style={{ justifyContent: 'space-between', marginBottom: 4 }}>
-        <span className="muted">Password strength</span>
-        <b style={{ color: level.color }}>{level.label}</b>
-      </div>
-      <div className="meter" style={{ height: 6, marginBottom: 6 }}>
-        <i style={{ width: `${password ? Math.max(15, (score / 4) * 100) : 0}%`, background: level.color }} />
-      </div>
-      <div style={{ display: 'grid', gap: 2, fontSize: '0.78rem' }}>
-        {checks.map((c) => (
-          <div key={c.label} style={{ color: c.ok ? 'var(--ok)' : 'var(--muted)' }}>
-            {c.ok ? '✓' : '○'} {c.label}
-          </div>
-        ))}
-      </div>
-    </div>
-  );
-}
