@@ -50,7 +50,7 @@ export function LoginView() {
       const errs = {};
       const ne = nameError(fullName);
       if (ne) errs.full_name = ne;
-      if (!passwordValid(password)) errs.password = 'Password needs at least 8 characters, a letter and a number.';
+      if (!passwordValid(password)) errs.password = 'Password does not meet the requirements below.';
       if (password !== confirmPassword) errs.confirmPassword = 'Passwords do not match.';
       if (Object.keys(errs).length) {
         setError('Please fix the highlighted fields.');
@@ -250,7 +250,6 @@ export function LoginView() {
             />
             {mode === 'register' && <PasswordStrength password={password} />}
             {fieldErrors.password && <div className="small" style={{ color: 'var(--bad)' }}>{fieldErrors.password}</div>}
-            {mode === 'register' && <PasswordStrength password={password} />}
           </div>
 
           {mode === 'register' && (

@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useMemo } from 'react';
+﻿import React, { useState, useEffect, useRef, useMemo } from 'react';
 
 const PALETTE = ['#2f4bd0', '#c93a3a', '#1b8f63', '#6b3fc7', '#b96e00', '#0284c7'];
 
@@ -263,6 +263,8 @@ export function GraphingCalculator({ initialEquations }) {
   const [hover, setHover] = useState(null);
   const canvasRef = useRef(null);
   const dragRef = useRef(null);
+  const rafRef = useRef(null);
+  const pendingRef = useRef(null);
 
   const parsed = useMemo(
     () =>
@@ -512,26 +514,36 @@ export function GraphingCalculator({ initialEquations }) {
     const py = e.clientY - rect.top;
     const x = view.cx + (px - rect.width / 2) / view.scale;
     const y = view.cy - (py - rect.height / 2) / view.scale;
-    setHover({
-      px,
-      py,
-      x: Math.round(x * 100) / 100,
-      y: Math.round(y * 100) / 100,
-    });
 
-    if (dragRef.current) {
-      const dx = (e.clientX - dragRef.current.x) / view.scale;
-      const dy = (e.clientY - dragRef.current.y) / view.scale;
-      setView((v) => ({
-        ...v,
-        cx: dragRef.current.cx - dx,
-        cy: dragRef.current.cy + dy,
-      }));
+    pendingRef.current = { px, py, x: Math.round(x * 100) / 100, y: Math.round(y * 100) / 100, clientX: e.clientX, clientY: e.clientY };
+
+    if (!rafRef.current) {
+      rafRef.current = requestAnimationFrame(() => {
+        rafRef.current = null;
+        const p = pendingRef.current;
+        if (!p) return;
+
+        setHover({ px: p.px, py: p.py, x: p.x, y: p.y });
+
+        if (dragRef.current) {
+          const dx = (p.clientX - dragRef.current.x) / view.scale;
+          const dy = (p.clientY - dragRef.current.y) / view.scale;
+          setView((v) => ({
+            ...v,
+            cx: dragRef.current.cx - dx,
+            cy: dragRef.current.cy + dy,
+          }));
+        }
+      });
     }
   };
 
   const handleMouseUp = () => {
     dragRef.current = null;
+    if (rafRef.current) {
+      cancelAnimationFrame(rafRef.current);
+      rafRef.current = null;
+    }
   };
 
   const handleWheel = (e) => {

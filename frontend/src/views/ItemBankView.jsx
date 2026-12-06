@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+﻿import React, { useState, useEffect } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { get, post, put, patch, del } from '../api';
 import { MathText, SystemDisplay } from '../components/MathDisplay';
@@ -99,7 +99,7 @@ export function ItemBankView() {
         <div className="card">
           <h2 style={{ marginBottom: 10 }}>Assessments</h2>
           <div className="stack">
-            {assessments.map((a) => (
+            {assessments.filter((a) => !assessmentFilter || a.id === assessmentFilter).map((a) => (
               <div key={a.id} className="row" style={{ justifyContent: 'space-between', padding: '8px 0', borderTop: '1px solid var(--line)' }}>
                 <div className="grow">
                   <b>{a.title}</b>{' '}
