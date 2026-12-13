@@ -86,7 +86,7 @@ route('POST', '/api/admin/reset-demo', auth('admin'), async (ctx) => {
 });
 
 // ---------- Module 2: student ----------
-route('GET', '/api/student/assessments', auth('student'), (ctx) => ({ assessments: assessment.listForStudent(ctx.user) }));
+route('GET', '/api/student/assessments', auth('student'), (ctx) => ({ assessments: assessment.listForStudent(ctx.user, ctx.query.classId) }));
 route('POST', '/api/assessments/:id/start', auth('student'), (ctx) => assessment.start(ctx.user, ctx.params.id));
 route('POST', '/api/attempts/:id/submit', auth('student'), (ctx) => assessment.submit(ctx.user, ctx.params.id, ctx.body.answers));
 route('GET', '/api/student/attempts/:id', auth('student'), (ctx) => assessment.resultFor(ctx.user, ctx.params.id));

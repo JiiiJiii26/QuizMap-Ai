@@ -1,4 +1,4 @@
-// AIFeedbackAdapter + Circuit Breaker (SDD 2.2 Tier 3).
+﻿// AIFeedbackAdapter + Circuit Breaker (SDD 2.2 Tier 3).
 // Rules this file enforces:
 //  1. The prompt NEVER contains student identity (no name, id, username, class).
 //  2. The AI is only asked for a bounded, on-topic explanation that does not reveal the answer.
@@ -17,7 +17,6 @@ function status() {
 function resetBreaker() { Object.assign(breaker, { state: 'closed', failures: 0, openedAt: 0, lastError: null }); }
 
 function buildPrompt({ item, chosenText, taxonomy }) {
-  // Only item content + the chosen option text + the error pattern. Nothing about the student.
   return [
     'You are a Grade 8 Mathematics tutor. Topic: systems of linear equations in two variables.',
     `Problem: ${item.stem} ${item.system.join(' ; ')}`.trim(),
@@ -34,25 +33,30 @@ const withTimeout = (p, ms) =>
 async function callProvider(prompt, taxonomy) {
   const { aiMode } = db.settings();
   if (aiMode === 'outage') throw new Error('Simulated AI outage');
+  
   if (aiMode === 'gemini' && config.gemini.key) {
-    // Real call (needs GEMINI_API_KEY + network). Not exercised by the offline demo.
-    const url = `https://generativelanguage.googleapis.com/v1beta/models/${config.gemini.model}:generateContent`;
+    // FIXED: API key is now passed via URL query parameter
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/${config.gemini.model}:generateContent?key=${config.gemini.key}`;
     const res = await fetch(url, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'x-goog-api-key': config.gemini.key },
+      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ contents: [{ parts: [{ text: prompt }] }], generationConfig: { maxOutputTokens: 160, temperature: 0.2 } }),
     });
-    if (!res.ok) throw new Error(`Gemini HTTP ${res.status}`);
+    if (!res.ok) {
+      const errText = await res.text();
+      console.error('Gemini API Error Details:', errText);
+      throw new Error(`Gemini HTTP ${res.status}`);
+    }
     const json = await res.json();
     const text = json?.candidates?.[0]?.content?.parts?.[0]?.text;
     if (!text) throw new Error('Empty AI response');
     return text.trim();
   }
-  await new Promise((r) => setTimeout(r, 250)); // pretend network latency
+  
+  await new Promise((r) => setTimeout(r, 250));
   return taxonomy.ai_mock;
 }
 
-/** Returns { ok:true, text } or { ok:false, reason }. Never throws. */
 async function explain({ item, chosenText, taxonomy }) {
   const s = status();
   if (s.state === 'open') return { ok: false, reason: 'circuit_open' };
@@ -69,7 +73,6 @@ async function explain({ item, chosenText, taxonomy }) {
   }
 }
 
-/** Fill in AI explanations after the attempt is already saved and scored. */
 async function enrichFlags(flagIds) {
   for (const id of flagIds) {
     const flag = db.flags.get(id);

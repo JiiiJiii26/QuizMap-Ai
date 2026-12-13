@@ -15,9 +15,13 @@ const itemsOf = (assessmentId) => db.items.filter((i) => i.assessment_id === ass
 const classesOf = (studentId) => db.enrollments.filter((x) => x.student_id === studentId).map((x) => x.class_id);
 const classOf = (studentId) => classesOf(studentId)[0] || null;
 
-function listForStudent(student) {
+function listForStudent(student, filterClassId) {
   const classIds = new Set(classesOf(student.id));
-  return db.assessments.filter((a) => classIds.has(a.class_id) && a.is_published).map((a) => {
+  return db.assessments.filter((a) => 
+    classIds.has(a.class_id) && 
+    a.is_published && 
+    (!filterClassId || a.class_id === filterClassId)
+  ).map((a) => {
     const attempt = db.attempts.find((t) => t.assessment_id === a.id && t.student_id === student.id);
     const showResults = getAssessmentShowResults(a.id);
     const cls = db.classes.get(a.class_id);

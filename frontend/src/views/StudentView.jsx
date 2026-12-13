@@ -18,6 +18,7 @@ export function StudentView({ activeSubTab = 'assessments' }) {
 
   // Active view: 'list' | 'taking' | 'result'
   const [view, setView] = useState('list');
+  const [activeClassId, setActiveClassId] = useState('');
   const [activeAttemptId, setActiveAttemptId] = useState(null);
   const [activeAssessmentId, setActiveAssessmentId] = useState(null);
 
@@ -50,7 +51,7 @@ export function StudentView({ activeSubTab = 'assessments' }) {
     setLoading(true);
     try {
       const [assRes, profRes] = await Promise.all([
-        get('/api/student/assessments'),
+        get(`/api/student/assessments${activeClassId ? `?classId=${activeClassId}` : ''}`),
         get('/api/student/profile'),
       ]);
       setAssessments(assRes.assessments || []);
@@ -67,7 +68,13 @@ export function StudentView({ activeSubTab = 'assessments' }) {
     if (view === 'list' && activeSubTab === 'assessments') {
       loadData();
     }
-  }, [view, activeSubTab]);
+  }, [view, activeSubTab, activeClassId]);
+
+  useEffect(() => {
+    if (user?.classes?.length > 0 && !activeClassId) {
+      setActiveClassId(user.classes[0].id);
+    }
+  }, [user]);
 
   if (activeSubTab === 'profile') {
     return <StudentProfileView user={user} refreshUser={refreshUser} showToast={showToast} />;
@@ -129,6 +136,21 @@ export function StudentView({ activeSubTab = 'assessments' }) {
           >
             Join Class
           </button>
+        </div>
+      )}
+
+      {/* CLASS SELECTOR TABS */}
+      {user?.classes?.length > 1 && (
+        <div className="row" style={{ gap: 8, marginBottom: 16, overflowX: 'auto', paddingBottom: 4 }}>
+          {user.classes.map((c) => (
+            <button
+              key={c.id}
+              className={`btn ${activeClassId === c.id ? 'primary' : ''}`}
+              onClick={() => setActiveClassId(c.id)}
+            >
+              {c.name}
+            </button>
+          ))}
         </div>
       )}
 
