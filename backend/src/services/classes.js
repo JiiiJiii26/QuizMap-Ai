@@ -41,4 +41,22 @@ function create(user, body = {}) {
 
 const list = () => db.classes.all().map(present);
 
-module.exports = { create, list, present };
+function remove(user, classId) {
+  const cls = db.classes.get(classId);
+  if (!cls) throw new HttpError(404, 'Class not found.');
+  if (user.role !== 'admin' && cls.teacher_id !== user.id) {
+    throw new HttpError(403, 'You can only delete your own classes.');
+  }
+  if (db.enrollments.filter((e) => e.class_id === classId).length > 0) {
+    throw new HttpError(400, 'Cannot delete a class with enrolled students.');
+  }
+  db.assessments.filter((a) => a.class_id === classId).forEach((a) => {
+    db.items.filter((i) => i.assessment_id === a.id).forEach((i) => db.items.remove(i.id));
+    db.assessments.remove(a.id);
+  });
+  db.classes.remove(classId);
+  audit.log('class_deleted', { userId: user.id, targetId: classId, details: { name: cls.name } });
+  return { ok: true };
+}
+
+module.exports = { create, list, present, remove, delete: remove };

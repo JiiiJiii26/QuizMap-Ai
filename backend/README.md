@@ -24,7 +24,7 @@ Writes fresh demo data to `data/db.json`.
 node --test
 ```
 
-All 19 tests should pass.
+All 24 tests should pass.
 
 ---
 

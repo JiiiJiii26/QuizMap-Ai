@@ -13,7 +13,7 @@ const LABELS = {
   user_deactivated: 'Deactivated an account', user_reactivated: 'Reactivated an account',
   password_reset: 'Reset a password', password_reset_requested: 'Requested a password reset', password_changed: 'Changed own password',
   password_change_failed: 'Failed password change (wrong current password)', profile_updated: 'Updated own profile',
-  class_created: 'Created a class section',
+  class_created: 'Created a class section', class_deleted: 'Deleted a class section',
   item_created: 'Created an item', item_updated: 'Edited an item', item_deleted: 'Deleted an item',
   assessment_created: 'Created an assessment', assessment_status_changed: 'Opened/closed an assessment',
   attempt_started: 'Started an assessment', attempt_submitted: 'Submitted an assessment',
@@ -32,7 +32,7 @@ function describe(l) {
   const user = () => { const u = db.users.get(l.target_id); return u ? person(u) : '(deleted user)'; };
   const a = l.action;
   if (/^(user_|password_reset$|profile_|password_chang)/.test(a)) target = l.target_id && l.target_id === l.user_id ? null : l.target_id ? user() : null;
-  else if (a === 'class_created') target = d.name || null;
+  else if (a === 'class_created' || a === 'class_deleted') target = d.name || null;
   else if (a.startsWith('item_')) { const it = db.items.get(l.target_id); target = it ? clip(it.stem) : d.stem ? clip(d.stem) : '(deleted item)'; }
   else if (a.startsWith('assessment_')) { const x = db.assessments.get(l.target_id); target = x ? x.title : d.title || '(deleted assessment)'; }
   else if (a.startsWith('attempt_')) { const t = db.attempts.get(l.target_id); const x = t && db.assessments.get(t.assessment_id); target = x ? x.title : null; }

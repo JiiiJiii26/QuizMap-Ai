@@ -109,16 +109,13 @@ async function login({ username, password, ip }) {
 const tokenFor = (user) => signToken({ sub: user.id, role: user.role, tv: user.token_version || 0 }, config.jwtSecret, config.tokenTtlSec);
 
 /** Public self-registration: allows 'student' or 'teacher' (never 'admin'). */
-async function register({ full_name, username, email, password, role, class_id, ip }) {
+async function register({ full_name, username, email, password, role, ip }) {
   const assignedRole = role === 'teacher' ? 'teacher' : 'student';
   const f = validateUserFields({ full_name, username, email, password }, { requirePassword: true });
   assertUniqueUser(f.username, f.email);
 
-  const classes = db.classes.all();
-  const chosenClassId = assignedRole === 'student' ? (class_id || (classes[0] && classes[0].id) || null) : null;
-  if (chosenClassId && !db.classes.get(chosenClassId)) {
-    throw new HttpError(400, 'Please fix the highlighted fields.', { class_id: 'Choose a valid class.' });
-  }
+  // New students start without a class. They must use a Join Code later.
+  const chosenClassId = null;
 
   const user = db.users.insert({
     full_name: f.full_name,
@@ -133,7 +130,6 @@ async function register({ full_name, username, email, password, role, class_id, 
     token_version: 0,
     created_at: new Date().toISOString(),
   });
-  if (chosenClassId) assignUserClass(user, chosenClassId);
   audit.log('user_registered', { userId: user.id, targetId: user.id, details: { username: f.username, role: assignedRole, class_id: chosenClassId }, ip });
   return { token: tokenFor(user), user: publicUser(user) };
 }

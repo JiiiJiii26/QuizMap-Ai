@@ -11,11 +11,40 @@ export function StudentView({ activeSubTab = 'assessments' }) {
   const [assessments, setAssessments] = useState([]);
   const [profile, setProfile] = useState(null);
   const [loading, setLoading] = useState(true);
+  const [isJoinModalOpen, setIsJoinModalOpen] = useState(false);
+  const [joinCode, setJoinCode] = useState('');
+  const [joinRequests, setJoinRequests] = useState([]);
+  const [joining, setJoining] = useState(false);
 
   // Active view: 'list' | 'taking' | 'result'
   const [view, setView] = useState('list');
   const [activeAttemptId, setActiveAttemptId] = useState(null);
   const [activeAssessmentId, setActiveAssessmentId] = useState(null);
+
+  const loadJoinRequests = async () => {
+    try {
+      const res = await get('/api/student/join-requests');
+      setJoinRequests(res.requests || []);
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleJoinClass = async (e) => {
+    e.preventDefault();
+    if (!joinCode.trim()) return;
+    setJoining(true);
+    try {
+      await post('/api/student/join-requests', { code: joinCode });
+      setJoinCode('');
+      showToast('Join request sent to the teacher!');
+      loadJoinRequests();
+    } catch (err) {
+      showToast(err.message);
+    } finally {
+      setJoining(false);
+    }
+  };
 
   const loadData = async () => {
     setLoading(true);
@@ -26,6 +55,7 @@ export function StudentView({ activeSubTab = 'assessments' }) {
       ]);
       setAssessments(assRes.assessments || []);
       setProfile(profRes || null);
+      loadJoinRequests();
     } catch (err) {
       console.error(err);
     } finally {
@@ -68,11 +98,39 @@ export function StudentView({ activeSubTab = 'assessments' }) {
   return (
     <div className="stack">
       <div className="page-head">
-        <div>
+        <div className="grow">
           <h1>Hi, {user.full_name.split(' ')[0]}</h1>
           <div className="muted">Your assigned assessments and learning profile.</div>
         </div>
+        <button
+          type="button"
+          className="btn primary"
+          onClick={() => {
+            setIsJoinModalOpen(true);
+            loadJoinRequests();
+          }}
+        >
+          Join Class
+        </button>
       </div>
+
+      {user.classes && user.classes.length === 0 && (
+        <div className="banner warn" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
+          <span>
+            You are not enrolled in a class yet. Enter a Join Code provided by your teacher to join a section.
+          </span>
+          <button
+            type="button"
+            className="btn sm primary"
+            onClick={() => {
+              setIsJoinModalOpen(true);
+              loadJoinRequests();
+            }}
+          >
+            Join Class
+          </button>
+        </div>
+      )}
 
       {loading ? (
         <div className="empty">
@@ -200,6 +258,47 @@ export function StudentView({ activeSubTab = 'assessments' }) {
           </section>
         </div>
       )}
+
+      <Modal
+        isOpen={isJoinModalOpen}
+        onClose={() => setIsJoinModalOpen(false)}
+        title="Join a Class"
+      >
+        <form className="stack" onSubmit={handleJoinClass}>
+          <div className="muted small">
+            Enter the 6-character join code provided by your teacher to send a join request.
+          </div>
+          <div className="row">
+            <input
+              value={joinCode}
+              onChange={(e) => setJoinCode(e.target.value.toUpperCase())}
+              placeholder="e.g. A1B2C3"
+              maxLength={10}
+              autoFocus
+              style={{ flex: 1, fontFamily: 'ui-monospace, monospace', letterSpacing: '0.08em' }}
+            />
+            <button type="submit" className="btn primary" disabled={joining || !joinCode.trim()}>
+              {joining ? <span className="spinner" /> : 'Request Join'}
+            </button>
+          </div>
+
+          {joinRequests.length > 0 && (
+            <div style={{ borderTop: '1px solid var(--line)', paddingTop: 12 }}>
+              <div className="small muted" style={{ marginBottom: 6 }}>
+                <b>Your Join Requests</b>
+              </div>
+              {joinRequests.map((r) => (
+                <div key={r.id} className="row small" style={{ justifyContent: 'space-between', padding: '4px 0' }}>
+                  <span>{r.class_name}</span>
+                  <span className={`chip ${r.status === 'approved' ? 'ok' : r.status === 'declined' ? 'bad' : 'warn'}`}>
+                    {r.status}
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
+        </form>
+      </Modal>
     </div>
   );
 }
@@ -683,23 +782,6 @@ function StudentProfileView({ user, refreshUser, showToast }) {
   const [errors, setErrors] = useState({});
   const [saving, setSaving] = useState(false);
 
-  const [joinCode, setJoinCode] = useState('');
-  const [joinRequests, setJoinRequests] = useState([]);
-  const [joining, setJoining] = useState(false);
-
-  const loadJoinRequests = async () => {
-    try {
-      const res = await get('/api/student/join-requests');
-      setJoinRequests(res.requests || []);
-    } catch {
-      // ignore
-    }
-  };
-
-  useEffect(() => {
-    loadJoinRequests();
-  }, []);
-
   const handleSaveProfile = async (e) => {
     e.preventDefault();
     setErrors({});
@@ -733,22 +815,6 @@ function StudentProfileView({ user, refreshUser, showToast }) {
       else setErrors({ form: err.message });
     } finally {
       setSaving(false);
-    }
-  };
-
-  const handleJoinClass = async (e) => {
-    e.preventDefault();
-    if (!joinCode.trim()) return;
-    setJoining(true);
-    try {
-      await post('/api/student/join-requests', { code: joinCode });
-      setJoinCode('');
-      showToast('Join request sent to the teacher!');
-      loadJoinRequests();
-    } catch (err) {
-      showToast(err.message);
-    } finally {
-      setJoining(false);
     }
   };
 
@@ -822,41 +888,6 @@ function StudentProfileView({ user, refreshUser, showToast }) {
               <div className="muted small">Not enrolled in any class section yet.</div>
             )}
           </div>
-
-          <form className="card stack" onSubmit={handleJoinClass}>
-            <h2>Join Another Section</h2>
-            <div className="muted small">
-              Enter the 6-character join code provided by your teacher to send a join request.
-            </div>
-            <div className="row">
-              <input
-                value={joinCode}
-                onChange={(e) => setJoinCode(e.target.value.toUpperCase())}
-                placeholder="e.g. A1B2C3"
-                maxLength={10}
-                style={{ flex: 1, fontFamily: 'ui-monospace, monospace', letterSpacing: '0.08em' }}
-              />
-              <button type="submit" className="btn primary" disabled={joining || !joinCode.trim()}>
-                {joining ? <span className="spinner" /> : 'Request Join'}
-              </button>
-            </div>
-
-            {joinRequests.length > 0 && (
-              <div style={{ borderTop: '1px solid var(--line)', paddingTop: 10 }}>
-                <div className="small muted" style={{ marginBottom: 6 }}>
-                  <b>Your Join Requests</b>
-                </div>
-                {joinRequests.map((r) => (
-                  <div key={r.id} className="row small" style={{ justifyContent: 'space-between', padding: '4px 0' }}>
-                    <span>{r.class_name}</span>
-                    <span className={`chip ${r.status === 'approved' ? 'ok' : r.status === 'declined' ? 'bad' : 'warn'}`}>
-                      {r.status}
-                    </span>
-                  </div>
-                ))}
-              </div>
-            )}
-          </form>
         </div>
       </div>
     </div>

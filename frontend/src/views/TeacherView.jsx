@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { useAuth } from '../context/AuthContext';
-import { get, post, patch, when, heatStyle } from '../api';
+import { get, post, patch, del, when, heatStyle } from '../api';
 import { MathText, SystemDisplay } from '../components/MathDisplay';
 import { CompetencyBar } from '../components/CompetencyBar';
 import { Drawer, Modal } from '../components/Modal';
@@ -14,6 +14,8 @@ export function TeacherView({ activeSubTab = 'class-results' }) {
   const [loading, setLoading] = useState(true);
   const [resultsError, setResultsError] = useState('');
   const [isClassModalOpen, setIsClassModalOpen] = useState(false);
+  const [isDeleteConfirmOpen, setIsDeleteConfirmOpen] = useState(false);
+  const [deletingClass, setDeletingClass] = useState(false);
 
   // Review drawer state
   const [reviewStudentId, setReviewStudentId] = useState(null);
@@ -50,6 +52,15 @@ export function TeacherView({ activeSubTab = 'class-results' }) {
         if (changed || !keep.assessments.some((a) => a.id === postId)) {
           setPostId(keep.assessments.find((a) => a.type === 'posttest')?.id || '');
         }
+      } else {
+        setSelectedClassId('');
+        setSelectedAssessmentId('');
+        setPreId('');
+        setPostId('');
+        setResultsData(null);
+        setCompareData(null);
+        setJoinRequests([]);
+        setJoinCode('');
       }
     } catch (err) {
       showToast(err.message);
@@ -104,6 +115,23 @@ export function TeacherView({ activeSubTab = 'class-results' }) {
       fetchClasses();
     } catch (err) {
       showToast(err.message);
+    }
+  };
+
+  const handleDeleteClass = async () => {
+    if (!selectedClassId) return;
+    setDeletingClass(true);
+    try {
+      await del(`/api/classes/${selectedClassId}`);
+      setIsDeleteConfirmOpen(false);
+      setResultsData(null);
+      showToast('Class deleted.');
+      await fetchClasses();
+    } catch (err) {
+      setIsDeleteConfirmOpen(false);
+      showToast(err.message);
+    } finally {
+      setDeletingClass(false);
     }
   };
 
@@ -273,6 +301,7 @@ export function TeacherView({ activeSubTab = 'class-results' }) {
             </div>
             <button className="btn" onClick={() => { fetchClasses(); loadClassResults(); loadJoinRequests(); }} title="Reload results">Refresh</button>
             <button className="btn" onClick={() => setIsClassModalOpen(true)}>Add Class</button>
+            <button className="btn danger" onClick={() => setIsDeleteConfirmOpen(true)}>Delete Class</button>
           </div>
 
           {joinRequests.filter((r) => r.status === 'pending').length > 0 && (
@@ -498,6 +527,22 @@ export function TeacherView({ activeSubTab = 'class-results' }) {
           fetchClasses(created.id);
         }}
       />
+
+      <Modal
+        isOpen={isDeleteConfirmOpen}
+        onClose={() => setIsDeleteConfirmOpen(false)}
+        title={`Delete ${currentClass?.name || 'Class'}?`}
+      >
+        <p>Are you sure you want to delete this class? This cannot be undone.</p>
+        <div className="row" style={{ justifyContent: 'flex-end', marginTop: 16 }}>
+          <button type="button" className="btn" onClick={() => setIsDeleteConfirmOpen(false)}>
+            Cancel
+          </button>
+          <button type="button" className="btn danger" disabled={deletingClass} onClick={handleDeleteClass}>
+            {deletingClass ? <span className="spinner" /> : 'Delete Class'}
+          </button>
+        </div>
+      </Modal>
 
       <Drawer isOpen={Boolean(reviewStudentId)} onClose={() => setReviewStudentId(null)}>
         {drawerLoading || !drawerData ? (

@@ -55,6 +55,7 @@ route('GET', '/api/admin/users', auth('admin'), () => ({
   teachers: db.users.filter((u) => u.role === 'teacher' && u.is_active).map((u) => ({ id: u.id, full_name: u.full_name })),
 }));
 route('POST', '/api/classes', auth('admin', 'teacher'), (ctx) => ({ class: classesSvc.create(ctx.user, ctx.body) }));
+route('DELETE', '/api/classes/:id', auth('teacher', 'admin'), (ctx) => classesSvc.delete(ctx.user, ctx.params.id));
 route('POST', '/api/admin/users', auth('admin'), (ctx) => users.create(ctx.user, ctx.body));
 route('PATCH', '/api/admin/users/:id', auth('admin'), (ctx) => ({ user: users.update(ctx.user, ctx.params.id, ctx.body) }));
 route('POST', '/api/admin/users/:id/status', auth('admin'), (ctx) => ({ user: users.setActive(ctx.user, ctx.params.id, !!ctx.body.active) }));

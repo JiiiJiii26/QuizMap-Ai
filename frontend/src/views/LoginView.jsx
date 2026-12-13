@@ -1,6 +1,6 @@
-﻿import React, { useEffect, useState } from 'react';
+﻿import React, { useState } from 'react';
 import { useAuth } from '../context/AuthContext';
-import { get, post } from '../api';
+import { post } from '../api';
 import { nameError, passwordValid } from '../validation';
 import { PasswordStrength } from '../components/PasswordStrength';
 import { PasswordInput } from '../components/PasswordInput';
@@ -13,25 +13,12 @@ export function LoginView() {
   const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
   const [role, setRole] = useState('student');
-  const [classId, setClassId] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
-  const [classes, setClasses] = useState([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [fieldErrors, setFieldErrors] = useState({});
   const [forgotMsg, setForgotMsg] = useState('');
   const [showForgot, setShowForgot] = useState(false);
-
-  useEffect(() => {
-    if (mode !== 'register' || classes.length > 0) return;
-    get('/api/auth/classes')
-      .then((res) => {
-        const list = res.classes || [];
-        setClasses(list);
-        if (list.length > 0) setClassId((cur) => cur || list[0].id);
-      })
-      .catch(() => {});
-  }, [mode, classes.length]);
 
   const switchMode = (nextMode) => {
     setMode(nextMode);
@@ -64,7 +51,6 @@ export function LoginView() {
           username,
           email,
           role,
-          class_id: role === 'student' ? classId : null,
           password,
         });
       } catch (err) {
@@ -201,28 +187,6 @@ export function LoginView() {
                   <option value="teacher">Teacher</option>
                 </select>
               </div>
-
-              {role === 'student' && (
-                <div className="field">
-                  <label htmlFor="classId">Class section</label>
-                  <select
-                    id="classId"
-                    value={classId}
-                    onChange={(e) => setClassId(e.target.value)}
-                  >
-                    {classes.length === 0 ? (
-                      <option value="">Default class</option>
-                    ) : (
-                      classes.map((c) => (
-                        <option key={c.id} value={c.id}>
-                          {c.name}
-                        </option>
-                      ))
-                    )}
-                  </select>
-                  {fieldErrors.class_id && <div className="small" style={{ color: 'var(--bad)' }}>{fieldErrors.class_id}</div>}
-                </div>
-              )}
             </>
           )}
 

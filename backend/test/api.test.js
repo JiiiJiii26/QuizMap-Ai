@@ -26,6 +26,7 @@ class Client {
   get(u) { return this.call('GET', u); }
   post(u, b) { return this.call('POST', u, b || {}); }
   patch(u, b) { return this.call('PATCH', u, b); }
+  del(u) { return this.call('DELETE', u); }
   async login(username, password) { return this.post('/api/auth/login', { username, password }); }
 }
 const as = async (u, p) => { const c = new Client(); const r = await c.login(u, p); assert.equal(r.status, 200, `login ${u}`); return c; };
@@ -93,28 +94,29 @@ test('UC-1.1: wrong password, then role-based dashboards, then logout', async ()
 
 test('student registration creates a student account, rejects duplicates, and enforces student role', async () => {
   const c = new Client();
-  const clsRes = await c.get('/api/auth/classes');
-  assert.equal(clsRes.status, 200);
-  assert.ok(clsRes.body.classes.length >= 1);
-  const chosenClass = clsRes.body.classes[clsRes.body.classes.length - 1];
 
-  const badPass = await c.post('/api/auth/register', { full_name: 'Reg Student', username: 'regstudent', email: 'reg@school.edu', password: '123', class_id: chosenClass.id });
+  const badPass = await c.post('/api/auth/register', { full_name: 'Reg Student', username: 'regstudent', email: 'reg@school.edu', password: '123' });
   assert.equal(badPass.status, 400);
 
   const reg = await c.post('/api/auth/register', {
     full_name: 'Reg Student', username: 'regstudent', email: 'reg@school.edu',
-    password: 'regpass123', class_id: chosenClass.id, role: 'admin',
+    password: 'regpass123', role: 'admin',
   });
   assert.equal(reg.status, 200);
   assert.equal(reg.body.user.role, 'student');
-  assert.equal(reg.body.user.class_id, chosenClass.id);
+  assert.equal(reg.body.user.class_id, null);
+  assert.deepEqual(reg.body.user.classes, []);
 
   const me = await c.get('/api/auth/me');
   assert.equal(me.status, 200);
   assert.equal(me.body.user.username, 'regstudent');
 
+  const assRes = await c.get('/api/student/assessments');
+  assert.equal(assRes.status, 200);
+  assert.deepEqual(assRes.body.assessments, []);
+
   const dup = await new Client().post('/api/auth/register', {
-    full_name: 'Dup Student', username: 'regstudent', email: 'other@school.edu', password: 'regpass123', class_id: chosenClass.id,
+    full_name: 'Dup Student', username: 'regstudent', email: 'other@school.edu', password: 'regpass123',
   });
   assert.equal(dup.status, 409);
 });
@@ -496,4 +498,27 @@ test('bugfixes: full_name rejects numbers, class section creation, TF/FIB items,
   const approveJoin = await teacher.patch(`/api/teacher/join-requests/${reqJoin.body.request.id}`, { action: 'approve' });
   assert.equal(approveJoin.status, 200);
   assert.equal(approveJoin.body.request.status, 'approved');
+});
+
+test('Teacher can delete an empty class, but cannot delete classes with enrolled students or owned by others', async () => {
+  const admin = await as('admin', 'admin123');
+  const t1 = await as('teacher1', 'teacher123');
+  const t2 = await as('teacher2', 'teacher123');
+
+  const populated = (await t1.get('/api/teacher/classes')).body.classes.find((c) => c.student_count > 0);
+  const blocked = await t1.del(`/api/classes/${populated.id}`);
+  assert.equal(blocked.status, 400);
+  assert.match(blocked.body.error, /enrolled students/i);
+
+  const emptyCls = (await t1.post('/api/classes', { name: `Empty Section ${Date.now()}`, grade_level: 8, school_year: '2026-2027' })).body.class;
+  assert.equal((await t2.del(`/api/classes/${emptyCls.id}`)).status, 403);
+
+  const deleted = await t1.del(`/api/classes/${emptyCls.id}`);
+  assert.equal(deleted.status, 200);
+
+  const after = (await t1.get('/api/teacher/classes')).body.classes;
+  assert.equal(after.some((c) => c.id === emptyCls.id), false);
+
+  const logs = (await admin.get('/api/admin/audit')).body.logs;
+  assert.ok(logs.some((l) => l.action === 'class_deleted' && l.target === emptyCls.name));
 });
