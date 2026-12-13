@@ -128,10 +128,19 @@ async function syncAllToSupabase(clearFirst) {
       });
     }
   }
-  await sbFetch('POST', 'app_settings?on_conflict=key', {
-    body: { key: 'aiMode', value: data.settings.aiMode },
-    prefer: 'resolution=merge-duplicates,return=minimal',
-  });
+  if (clearFirst) {
+    await sbFetch('DELETE', 'app_settings?key=neq.aiMode', { prefer: 'return=minimal' });
+  }
+  const settingRows = Object.entries(data.settings).map(([key, value]) => ({
+    key,
+    value: typeof value === 'string' ? value : JSON.stringify(value),
+  }));
+  if (settingRows.length > 0) {
+    await sbFetch('POST', 'app_settings?on_conflict=key', {
+      body: settingRows,
+      prefer: 'resolution=merge-duplicates,return=minimal',
+    });
+  }
   lastSyncAt = Date.now();
 }
 

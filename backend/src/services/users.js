@@ -54,6 +54,24 @@ async function resetPassword(admin, id) {
   return { temp_password: temp };
 }
 
+function remove(user, targetId) {
+  const target = db.users.get(targetId);
+  if (!target) throw new HttpError(404, 'User not found.');
+  if (user.id === targetId) throw new HttpError(400, 'You cannot delete your own admin account.');
+  if (db.attempts.filter((a) => a.student_id === targetId).length > 0) {
+    throw new HttpError(400, 'Cannot delete a user who has submitted assessments. Deactivate their account instead to preserve data integrity.');
+  }
+  db.enrollments.filter((e) => e.student_id === targetId).forEach((e) => db.enrollments.remove(e.id));
+  db.classes.filter((c) => c.teacher_id === targetId).forEach((c) => db.classes.update(c.id, { teacher_id: null }));
+  const joinReqs = getJoinRequests();
+  if (joinReqs.some((r) => r.student_id === targetId)) {
+    db.saveSetting('join_requests', joinReqs.filter((r) => r.student_id !== targetId));
+  }
+  db.users.remove(targetId);
+  audit.log('user_deleted', { userId: user.id, targetId, details: { username: target.username, role: target.role } });
+  return { ok: true };
+}
+
 function createClass(actor, body = {}) {
   const errors = {};
   const name = typeof body.name === 'string' ? body.name.trim() : '';
@@ -183,6 +201,6 @@ function respondJoinRequest(teacher, requestId, action) {
 }
 
 module.exports = {
-  list, create, update, setActive, resetPassword, createClass,
+  list, create, update, setActive, resetPassword, remove, createClass,
   getClassCode, getJoinRequests, requestJoinClass, listStudentJoinRequests, listClassJoinRequests, respondJoinRequest,
 };

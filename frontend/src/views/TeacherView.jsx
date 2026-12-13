@@ -207,6 +207,15 @@ export function TeacherView({ activeSubTab = 'class-results' }) {
     }
   }, [selectedClassId, preId, postId, activeSubTab]);
 
+  const handleSelectClass = (cls) => {
+    if (!cls || cls.id === selectedClassId) return;
+    setSelectedClassId(cls.id);
+    setSelectedAssessmentId(cls.assessments[0]?.id || '');
+    setPreId(cls.assessments.find((a) => a.type === 'pretest')?.id || '');
+    setPostId(cls.assessments.find((a) => a.type === 'posttest')?.id || '');
+    setResultsData(null);
+  };
+
   const currentClass = classes.find((c) => c.id === selectedClassId);
 
   if (loading && classes.length === 0) {
@@ -245,14 +254,14 @@ export function TeacherView({ activeSubTab = 'class-results' }) {
           <div className="page-head">
             <div className="grow">
               <h1>Class Results</h1>
-              <div className="muted">
-                Where is the class strong, and where are the learning gaps?
+              <div className="row muted" style={{ gap: 10, flexWrap: 'wrap', alignItems: 'center', marginTop: 4 }}>
+                <span>Where is the class strong, and where are the learning gaps?</span>
                 {(joinCode || currentClass?.join_code) && (
-                  <>
-                    {' '}• Join Code:{' '}
+                  <span className="row" style={{ gap: 6, alignItems: 'center' }}>
+                    <span>Active Join Code:</span>
                     <code style={{ fontWeight: 700, padding: '2px 6px', borderRadius: 6, background: 'var(--primary-soft)', color: 'var(--primary)' }}>
                       {joinCode || currentClass?.join_code}
-                    </code>{' '}
+                    </code>
                     <button
                       type="button"
                       className="btn sm"
@@ -264,44 +273,97 @@ export function TeacherView({ activeSubTab = 'class-results' }) {
                     >
                       Copy
                     </button>
-                  </>
+                  </span>
                 )}
               </div>
             </div>
-            <div>
-              <label htmlFor="teacher-cls">Class</label>
-              <select
-                id="teacher-cls"
-                value={selectedClassId}
-                onChange={(e) => {
-                  setSelectedClassId(e.target.value);
-                  const cls = classes.find((c) => c.id === e.target.value);
-                  setSelectedAssessmentId(cls?.assessments[0]?.id || '');
-                  setPreId(cls?.assessments.find((a) => a.type === 'pretest')?.id || '');
-                  setPostId(cls?.assessments.find((a) => a.type === 'posttest')?.id || '');
-                  setResultsData(null);
-                }}
-              >
-                {classes.map((c) => (
-                  <option key={c.id} value={c.id}>{c.name}</option>
-                ))}
-              </select>
+          </div>
+
+          <div className="stack" style={{ gap: 12 }}>
+            <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center', gap: 12 }}>
+              <h2 style={{ margin: 0 }}>Classes</h2>
+              <div className="row" style={{ gap: 8 }}>
+                <button type="button" className="btn sm primary" onClick={() => setIsClassModalOpen(true)}>+ Create Class</button>
+                {selectedClassId && (
+                  <button type="button" className="btn sm danger" onClick={() => setIsDeleteConfirmOpen(true)}>Delete Class</button>
+                )}
+              </div>
             </div>
-            <div>
-              <label htmlFor="teacher-asm">Assessment</label>
-              <select
-                id="teacher-asm"
-                value={selectedAssessmentId}
-                onChange={(e) => setSelectedAssessmentId(e.target.value)}
-              >
-                {currentClass?.assessments.map((a) => (
-                  <option key={a.id} value={a.id}>{a.title}</option>
-                ))}
-              </select>
+
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(250px, 1fr))', gap: 14 }}>
+              {classes.map((c) => {
+                const isActive = selectedClassId === c.id;
+                return (
+                  <div
+                    key={c.id}
+                    role="button"
+                    tabIndex={0}
+                    className={`card class-card stack ${isActive ? 'active' : ''}`}
+                    style={{
+                      padding: 16,
+                      gap: 10,
+                      border: isActive ? '2px solid var(--primary)' : undefined,
+                    }}
+                    onClick={() => handleSelectClass(c)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        handleSelectClass(c);
+                      }
+                    }}
+                  >
+                    <div className="row" style={{ justifyContent: 'space-between', alignItems: 'flex-start', gap: 8 }}>
+                      <div style={{ fontSize: '1.08rem', fontWeight: 700, lineHeight: 1.25 }}>{c.name}</div>
+                      {c.pending_requests > 0 && (
+                        <span className="chip warn">{c.pending_requests} pending</span>
+                      )}
+                    </div>
+                    <div className="muted small">
+                      Grade {c.grade_level ?? 8} • {c.school_year || '2026-2027'}
+                    </div>
+                    <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center', marginTop: 4 }}>
+                      <span className="muted small">
+                        {c.student_count ?? 0} {c.student_count === 1 ? 'student' : 'students'}
+                      </span>
+                      {c.join_code && (
+                        <span className="chip" style={{ fontFamily: 'ui-monospace, monospace' }}>
+                          {c.join_code}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
             </div>
-            <button className="btn" onClick={() => { fetchClasses(); loadClassResults(); loadJoinRequests(); }} title="Reload results">Refresh</button>
-            <button className="btn" onClick={() => setIsClassModalOpen(true)}>Add Class</button>
-            <button className="btn danger" onClick={() => setIsDeleteConfirmOpen(true)}>Delete Class</button>
+          </div>
+
+          <div className="card row" style={{ justifyContent: 'space-between', alignItems: 'center', gap: 12, padding: '14px 18px' }}>
+            <div>
+              <h3 style={{ margin: 0 }}>Assessments for {currentClass?.name || 'Class'}</h3>
+              <div className="muted small">Choose an assessment to inspect competency mastery and flags.</div>
+            </div>
+            <div className="row" style={{ gap: 10, alignItems: 'flex-end', flexWrap: 'wrap' }}>
+              <div>
+                <label htmlFor="teacher-asm">Assessment</label>
+                <select
+                  id="teacher-asm"
+                  value={selectedAssessmentId}
+                  onChange={(e) => setSelectedAssessmentId(e.target.value)}
+                >
+                  {currentClass?.assessments.map((a) => (
+                    <option key={a.id} value={a.id}>{a.title}</option>
+                  ))}
+                </select>
+              </div>
+              <button
+                type="button"
+                className="btn"
+                onClick={() => { fetchClasses(); loadClassResults(); loadJoinRequests(); }}
+                title="Reload results"
+              >
+                ↻ Refresh
+              </button>
+            </div>
           </div>
 
           {joinRequests.filter((r) => r.status === 'pending').length > 0 && (

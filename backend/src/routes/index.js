@@ -60,6 +60,7 @@ route('POST', '/api/admin/users', auth('admin'), (ctx) => users.create(ctx.user,
 route('PATCH', '/api/admin/users/:id', auth('admin'), (ctx) => ({ user: users.update(ctx.user, ctx.params.id, ctx.body) }));
 route('POST', '/api/admin/users/:id/status', auth('admin'), (ctx) => ({ user: users.setActive(ctx.user, ctx.params.id, !!ctx.body.active) }));
 route('POST', '/api/admin/users/:id/reset-password', auth('admin'), (ctx) => users.resetPassword(ctx.user, ctx.params.id));
+route('DELETE', '/api/admin/users/:id', auth('admin'), (ctx) => users.remove(ctx.user, ctx.params.id));
 route('GET', '/api/admin/audit', auth('admin'), () => ({
   logs: db.audit.all().slice(-300).reverse().map(audit.describe),
 }));

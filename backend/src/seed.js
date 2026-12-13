@@ -7,8 +7,7 @@ const taxonomyData = require('./data/taxonomy');
 const competencyData = require('./data/competencies');
 const config = require('./config');
 const { hashPassword } = require('./security');
-const assessment = require('./services/assessment');
-const review = require('./services/review');
+const users = require('./services/users');
 const ai = require('./services/ai');
 
 function rng(seed) { // deterministic, so every teammate sees the same demo class
@@ -23,8 +22,6 @@ function rng(seed) { // deterministic, so every teammate sees the same demo clas
 }
 
 const CLASS_A = ['Juan Dela Cruz', 'Maria Santos', 'Jose Reyes'];
-const CLASS_B = [];
-const FAVORITES = ['ORDER_SWAP', 'SIGN_TRANSPOSE', 'ONE_EQ_ONLY', 'SUBST_ERROR', 'ELIM_WRONG_OPERATION', 'WP_REVERSED_RELATION', 'ONE_VAR_ONLY', 'ELIM_PARTIAL_SCALE'];
 
 async function seed() {
   db.reset();
@@ -51,10 +48,8 @@ async function seed() {
     const clsA = db.classes.insert({ name: 'Grade 8 - St. Matthew', grade_level: 8, school_year: '2026-2027', teacher_id: t1.id });
     const clsB = db.classes.insert({ name: 'Grade 8 - St. Luke', grade_level: 8, school_year: '2026-2027', teacher_id: t2.id });
 
-    const students = [];
-    CLASS_A.forEach((n, i) => students.push({ u: mkUser(n, `student${i + 1}`, 'student', hash.student), cls: clsA }));
-    CLASS_B.forEach((n, i) => students.push({ u: mkUser(n, `student${CLASS_A.length + i + 1}`, 'student', hash.student), cls: clsB }));
-    students.forEach(({ u, cls }) => db.enrollments.insert({ class_id: cls.id, student_id: u.id }));
+    // Demo students start unenrolled and must join a class via Join Code + teacher approval
+    const students = CLASS_A.map((n, i) => mkUser(n, `student${i + 1}`, 'student', hash.student));
 
     // Assessments + items (pre/post are parallel forms of the same blueprint)
     const makeAssessment = (cls, title, type, description, form, open, daysAgo) => {
@@ -75,58 +70,15 @@ async function seed() {
       });
       return a;
     };
-    const pairs = [clsA, clsB].map((cls) => ({
-      cls,
-      pre: makeAssessment(cls, 'Diagnostic Pre-Test: Systems of Linear Equations', 'pretest', 'Diagnostic test before the unit.', factory.PRE_FORM, true, 22),
-      post: makeAssessment(cls, 'Post-Test: Systems of Linear Equations', 'posttest', 'Follow-up test after the unit (parallel form of the pre-test).', factory.POST_FORM, true, 3),
-      practice: makeAssessment(cls, 'Practice Set 1 (closed)', 'practice', 'Closed practice set, kept to demonstrate the "closed" state.', factory.PRACTICE_FORM, false, 10),
-    }));
-
-    // Simulate students
-    const seededFlags = [];
-    students.forEach(({ u, cls }, idx) => {
-      const r = rng(1000 + idx * 31);
-      const set = pairs.find((p) => p.cls.id === cls.id);
-      const profile = {};
-      db.competencies.all().forEach((c) => { profile[c.id] = 0.28 + r() * 0.4; });
-      const favs = [FAVORITES[Math.floor(r() * 4)], FAVORITES[4 + Math.floor(r() * 4)]];
-      const gain = 0.18 + r() * 0.3;
-
-      const take = (a, pBoost, when) => {
-        const items = assessment.itemsOf(a.id);
-        const answers = {};
-        for (const it of items) {
-          if (r() < 0.03) continue; // occasionally left blank
-          const p = Math.min(0.96, profile[it.competency_id] + pBoost);
-          if (r() < p) { answers[it.id] = it.options.find((o) => o.correct).id; continue; }
-          const wrong = it.options.filter((o) => !o.correct);
-          const fav = wrong.find((o) => favs.includes(o.misconception_code));
-          answers[it.id] = (fav && r() < 0.7 ? fav : wrong[Math.floor(r() * wrong.length)]).id;
-        }
-        const attempt = db.attempts.insert({
-          assessment_id: a.id, student_id: u.id, raw_score: 0, total_possible: 0, percentage: 0,
-          status: 'in_progress', started_at: iso(when - 18 * 60e3), submitted_at: null,
-        });
-        const { flagIds } = assessment.finalize(attempt, answers, { submittedAt: iso(when) });
-        flagIds.forEach((id) => {
-          const f = db.flags.get(id);
-          db.flags.update(id, { ai_explanation: db.taxonomy.find((t) => t.code === f.category).ai_mock, ai_status: 'ai' });
-        });
-        seededFlags.push(...flagIds);
-      };
-
-      take(set.pre, 0, now - 21 * 864e5 + r() * 36e5);
-      // student1 and student2 (class A) are left WITHOUT a post-test so you can take it live in the demo
-      const liveDemo = cls.id === clsA.id && (u.username === 'student1' || u.username === 'student2');
-      if (!liveDemo) take(set.post, gain, now - 2 * 864e5 + r() * 36e5);
+    [clsA, clsB].forEach((cls) => {
+      makeAssessment(cls, 'Diagnostic Pre-Test: Systems of Linear Equations', 'pretest', 'Diagnostic test before the unit.', factory.PRE_FORM, true, 22);
+      makeAssessment(cls, 'Post-Test: Systems of Linear Equations', 'posttest', 'Follow-up test after the unit (parallel form of the pre-test).', factory.POST_FORM, true, 3);
+      makeAssessment(cls, 'Practice Set 1 (closed)', 'practice', 'Closed practice set, kept to demonstrate the "closed" state.', factory.PRACTICE_FORM, false, 10);
     });
 
-    // A few already-reviewed flags so the three states (advisory / confirmed / overridden) are visible
-    const aPre = pairs[0].pre.id;
-    const confirmable = db.flags.filter((f) => db.attempts.get(f.attempt_id).assessment_id === aPre && f.confidence === 'pattern').slice(0, 3);
-    confirmable.forEach((f) => review.reviewFlag(t1, f.id, { status: 'confirmed', notes: 'Seen in class too.' }));
-    const overridable = db.flags.filter((f) => db.attempts.get(f.attempt_id).assessment_id === aPre && f.status === 'advisory' && f.confidence === 'single')[0];
-    if (overridable) review.reviewFlag(t1, overridable.id, { status: 'overridden', notes: 'Careless slip, not a misconception.' });
+    // Simulate a pending join request from student1 into teacher1's class
+    const joinCode = users.getClassCode(clsA.id);
+    users.requestJoinClass(students[0], joinCode);
   });
   ai.resetBreaker();
 }

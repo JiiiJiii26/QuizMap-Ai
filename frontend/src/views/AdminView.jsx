@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { useAuth } from '../context/AuthContext';
-import { get, post, patch, when } from '../api';
+import { get, post, patch, del, when } from '../api';
 import { Modal } from '../components/Modal';
 import { ClassModal } from '../components/ClassModal';
 
@@ -22,6 +22,8 @@ export function AdminView({ activeSubTab = 'users' }) {
   const [editingUser, setEditingUser] = useState(null);
   const [isUserModalOpen, setIsUserModalOpen] = useState(false);
   const [tempPasswordReveal, setTempPasswordReveal] = useState(null);
+  const [deletingUser, setDeletingUser] = useState(null);
+  const [deleteBusy, setDeleteBusy] = useState(false);
 
   // Audit state
   const [auditLogs, setAuditLogs] = useState([]);
@@ -100,6 +102,22 @@ export function AdminView({ activeSubTab = 'users' }) {
       });
     } catch (err) {
       showToast(err.message);
+    }
+  };
+
+  const handleDeleteUser = async () => {
+    if (!deletingUser) return;
+    setDeleteBusy(true);
+    try {
+      await del(`/api/admin/users/${deletingUser.id}`);
+      showToast(`User "${deletingUser.username}" deleted.`);
+      setDeletingUser(null);
+      loadUsers();
+    } catch (err) {
+      setDeletingUser(null);
+      showToast(err.message);
+    } finally {
+      setDeleteBusy(false);
     }
   };
 
@@ -279,6 +297,18 @@ export function AdminView({ activeSubTab = 'users' }) {
                         >
                           {u.is_active ? 'Deactivate' : 'Reactivate'}
                         </button>
+                        {u.id !== user.id && (
+                          <>
+                            {' '}
+                            <button
+                              type="button"
+                              className="btn sm danger"
+                              onClick={() => setDeletingUser(u)}
+                            >
+                              Delete
+                            </button>
+                          </>
+                        )}
                       </td>
                     </tr>
                   ))}
@@ -497,6 +527,25 @@ export function AdminView({ activeSubTab = 'users' }) {
         <div className="row" style={{ justifyContent: 'flex-end' }}>
           <button className="btn primary" onClick={() => setTempPasswordReveal(null)}>
             Done
+          </button>
+        </div>
+      </Modal>
+
+      {/* Delete User Confirm Modal */}
+      <Modal
+        isOpen={Boolean(deletingUser)}
+        onClose={() => setDeletingUser(null)}
+        title="Delete User?"
+      >
+        <p>
+          Are you sure you want to delete <b>{deletingUser?.username}</b>? This cannot be undone.
+        </p>
+        <div className="row" style={{ justifyContent: 'flex-end', marginTop: 16 }}>
+          <button type="button" className="btn" onClick={() => setDeletingUser(null)}>
+            Cancel
+          </button>
+          <button type="button" className="btn danger" disabled={deleteBusy} onClick={handleDeleteUser}>
+            {deleteBusy ? <span className="spinner" /> : 'Delete User'}
           </button>
         </div>
       </Modal>

@@ -10,7 +10,7 @@ const LABELS = {
   login_success: 'Logged in', login_failed: 'Failed login attempt', login_blocked_locked: 'Login blocked (account locked)',
   login_denied_inactive: 'Login denied (account deactivated)', account_locked: 'Account locked after failed attempts', logout: 'Logged out',
   user_registered: 'Registered a new account', user_created: 'Created an account', user_updated: 'Updated an account',
-  user_deactivated: 'Deactivated an account', user_reactivated: 'Reactivated an account',
+  user_deactivated: 'Deactivated an account', user_reactivated: 'Reactivated an account', user_deleted: 'Deleted an account',
   password_reset: 'Reset a password', password_reset_requested: 'Requested a password reset', password_changed: 'Changed own password',
   password_change_failed: 'Failed password change (wrong current password)', profile_updated: 'Updated own profile',
   class_created: 'Created a class section', class_deleted: 'Deleted a class section',

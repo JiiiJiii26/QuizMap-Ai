@@ -31,6 +31,12 @@ class Client {
 }
 const as = async (u, p) => { const c = new Client(); const r = await c.login(u, p); assert.equal(r.status, 200, `login ${u}`); return c; };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+async function enrollViaAdmin(admin, username, classId) {
+  const u = (await admin.get('/api/admin/users')).body.users.find((x) => x.username === username);
+  assert.ok(u, `user ${username} exists`);
+  const r = await admin.patch(`/api/admin/users/${u.id}`, { class_id: classId });
+  assert.equal(r.status, 200);
+}
 
 test.before(async () => {
   server = spawn(process.execPath, ['server.js'], { cwd: path.join(__dirname, '..'), env: { ...process.env, PORT, DB_FILE: DB, LOGIN_RATE_LIMIT: '1000' }, stdio: 'pipe' });
@@ -154,8 +160,17 @@ test('RBAC: each role is limited to its own functions', async () => {
 
 // ---------------- UC-2.1 take assessment ----------------
 let post, attemptId, items;
-test('UC-2.1: student sees assigned assessments; closed one is refused (E3); answer key is never sent', async () => {
+test('UC-2.1: student starts unenrolled with seeded join request; teacher approval unlocks assessments; answer key never sent', async () => {
   const s = await as('student1', 'student123');
+  assert.equal((await s.get('/api/student/assessments')).body.assessments.length, 0, 'unenrolled initially');
+
+  const t = await as('teacher1', 'teacher123');
+  const cls = (await t.get('/api/teacher/classes')).body.classes[0];
+  const reqs = (await t.get(`/api/teacher/classes/${cls.id}/join-requests`)).body.requests;
+  const pending = reqs.find((r) => r.student_username === 'student1' && r.status === 'pending');
+  assert.ok(pending, 'seeded pending join request exists for student1');
+  assert.equal((await t.patch(`/api/teacher/join-requests/${pending.id}`, { action: 'approve' })).status, 200);
+
   const list = (await s.get('/api/student/assessments')).body.assessments;
   assert.equal(list.length, 3);
   const closed = list.find((a) => !a.is_open);
@@ -196,6 +211,24 @@ test('Students see only their own attempts', async () => {
   assert.equal((await other.get(`/api/student/attempts/${attemptId}`)).status, 404);
 });
 
+test('UC-1.2: admin can delete an empty user, but cannot delete a user with attempts or themselves', async () => {
+  const admin = await as('admin', 'admin123');
+  const dummy = await admin.post('/api/admin/users', { full_name: 'Dummy User', username: 'dummydelete', email: 'dummydelete@demo.school.ph', role: 'student' });
+  assert.equal(dummy.status, 200);
+  const delDummy = await admin.del(`/api/admin/users/${dummy.body.user.id}`);
+  assert.equal(delDummy.status, 200);
+
+  const me = (await admin.get('/api/auth/me')).body.user;
+  const delSelf = await admin.del(`/api/admin/users/${me.id}`);
+  assert.equal(delSelf.status, 400);
+
+  const allUsers = (await admin.get('/api/admin/users')).body.users;
+  const s1 = allUsers.find((u) => u.username === 'student1');
+  const delS1 = await admin.del(`/api/admin/users/${s1.id}`);
+  assert.equal(delS1.status, 400);
+  assert.match(delS1.body.error, /submitted assessments/i);
+});
+
 // ---------------- UC-2.2 review class results ----------------
 test('UC-2.2: teacher sees own class only; student detail, flags, and AI-vs-rule-based data', async () => {
   const t = await as('teacher1', 'teacher123');
@@ -203,8 +236,11 @@ test('UC-2.2: teacher sees own class only; student detail, flags, and AI-vs-rule
   assert.equal(classes.length, 1);
   const cls = classes[0];
   const pre = cls.assessments.find((a) => a.type === 'pretest');
+  const s1 = await as('student1', 'student123');
+  const startedPre = (await s1.post(`/api/assessments/${pre.id}/start`)).body;
+  await s1.post(`/api/attempts/${startedPre.attempt_id}/submit`, { answers: {} });
   const res = (await t.get(`/api/teacher/classes/${cls.id}/results?assessmentId=${pre.id}`)).body;
-  assert.equal(res.summary.completed, 3);
+  assert.equal(res.summary.completed, 1);
   assert.ok(res.least_learned.length >= 0 && res.competencies.length === 4);
 
   const t2 = await as('teacher2', 'teacher123');
@@ -274,9 +310,19 @@ test('Admin can reset demo data via /api/admin/reset-demo', async () => {
 
 // ---------------- Module 3 ----------------
 test('3.2: pre/post comparison uses Hake gain and exports CSV', async () => {
+  const admin = await as('admin', 'admin123');
   const t = await as('teacher1', 'teacher123');
   const cls = (await t.get('/api/teacher/classes')).body.classes[0];
+  await enrollViaAdmin(admin, 'student1', cls.id);
   const pre = cls.assessments.find((a) => a.type === 'pretest'), post = cls.assessments.find((a) => a.type === 'posttest');
+  const s1 = await as('student1', 'student123');
+  const stPre = (await s1.post(`/api/assessments/${pre.id}/start`)).body;
+  await s1.post(`/api/attempts/${stPre.attempt_id}/submit`, { answers: {} });
+  const postItems = (await t.get(`/api/items?assessment=${post.id}`)).body.items;
+  const stPost = (await s1.post(`/api/assessments/${post.id}/start`)).body;
+  const postAns = Object.fromEntries(postItems.map((it) => [it.id, it.options.find((o) => o.correct).id]));
+  await s1.post(`/api/attempts/${stPost.attempt_id}/submit`, { answers: postAns });
+
   const c = (await t.get(`/api/teacher/classes/${cls.id}/compare?pre=${pre.id}&post=${post.id}`)).body;
   assert.equal(c.empty, false);
   assert.ok(c.summary.paired >= 1);

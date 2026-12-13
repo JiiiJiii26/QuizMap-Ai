@@ -44,7 +44,7 @@ const activeFlags = (attemptId) => db.flags.filter((f) => f.attempt_id === attem
 function teacherClasses(teacher) {
   const reqs = getJoinRequests();
   return db.classes.filter((c) => c.teacher_id === teacher.id).map((c) => ({
-    id: c.id, name: c.name, school_year: c.school_year, student_count: roster(c.id).length,
+    id: c.id, name: c.name, grade_level: c.grade_level, school_year: c.school_year, student_count: roster(c.id).length,
     join_code: getClassCode(c.id),
     pending_requests: reqs.filter((r) => r.class_id === c.id && r.status === 'pending').length,
     assessments: db.assessments.filter((a) => a.class_id === c.id && a.is_published)
