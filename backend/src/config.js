@@ -37,10 +37,10 @@ module.exports = {
   masteryThreshold: 0.75,
 
   // SDD 2.2 Tier 3: AI Feedback Adapter + Circuit Breaker
-  aiTimeoutMs: 4000,
+  aiTimeoutMs: 8000,
   breaker: { threshold: 3, cooldownMs: 30_000 },
   gemini: {
     key: process.env.GEMINI_API_KEY || '',
-    model: process.env.GEMINI_MODEL || 'gemini-1.5-flash',
+    model: process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite',
   },
 };

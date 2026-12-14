@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { useAuth } from '../context/AuthContext';
-import { get, post, patch, del, when, heatStyle } from '../api';
+import { get, post, patch, del, when, heatStyle, cleanAiText } from '../api';
 import { MathText, SystemDisplay } from '../components/MathDisplay';
 import { CompetencyBar } from '../components/CompetencyBar';
 import { Drawer, Modal } from '../components/Modal';
@@ -713,7 +713,7 @@ function StudentReviewDrawerContent({ data, taxonomy, onClose, onReload, showToa
                 {f.confidence === 'pattern' ? <span className="chip bad">Possible pattern: observed {f.evidence_count}x in this test</span> : <span className="chip gray">Single occurrence: weak evidence</span>}
               </div>
               <div className="aibox" style={{ background: f.ai_status === 'ai' ? 'var(--ai-soft)' : 'var(--line)' }}>
-                <span className={`chip ${f.ai_status === 'ai' ? 'ai' : 'gray'}`}>{f.ai_status === 'ai' ? 'AI-generated explanation (Advisory)' : f.ai_status === 'pending' ? 'AI pending' : 'Standard checking tip (AI unavailable)'}</span>{' '}{f.ai_explanation}
+                <span className={`chip ${f.ai_status === 'ai' ? 'ai' : 'gray'}`}>{f.ai_status === 'ai' ? 'AI-generated explanation (Advisory)' : f.ai_status === 'pending' ? 'AI pending' : 'Standard checking tip (AI unavailable)'}</span>{' '}{cleanAiText(f.ai_explanation)}
               </div>
               {f.teacher_notes && (<div className="small" style={{ marginTop: 8 }}><b>Your note:</b> {f.teacher_notes}</div>)}
               <div className="row" style={{ marginTop: 12 }}>

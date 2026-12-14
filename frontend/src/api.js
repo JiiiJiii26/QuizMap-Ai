@@ -42,6 +42,15 @@ export function fmt(s) {
     .replace(/ - /g, ' − ');
 }
 
+export function cleanAiText(s) {
+  return fmt(
+    String(s ?? '')
+      .replace(/\$([^$]+)\$/g, '$1')
+      .replace(/\*\*(.*?)\*\*/g, '$1')
+      .replace(/\*([^*]+)\*/g, '$1'),
+  );
+}
+
 export function when(iso) {
   if (!iso) return '-';
   try {

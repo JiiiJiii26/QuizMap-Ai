@@ -1,6 +1,6 @@
-﻿import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useAuth } from '../context/AuthContext';
-import { get, post, patch, when } from '../api';
+import { get, post, patch, when, cleanAiText } from '../api';
 import { MathText, SystemDisplay } from '../components/MathDisplay';
 import { CompetencyBar } from '../components/CompetencyBar';
 import { Modal } from '../components/Modal';
@@ -53,6 +53,7 @@ export function StudentView({ activeSubTab = 'assessments' }) {
       const [assRes, profRes] = await Promise.all([
         get(`/api/student/assessments${activeClassId ? `?classId=${activeClassId}` : ''}`),
         get('/api/student/profile'),
+        refreshUser(),
       ]);
       setAssessments(assRes.assessments || []);
       setProfile(profRes || null);
@@ -139,8 +140,16 @@ export function StudentView({ activeSubTab = 'assessments' }) {
         </div>
       )}
 
+      {joinRequests.some((r) => r.status === 'pending') && (
+        <div className="banner info small">
+          Pending class join request:{' '}
+          <b>{joinRequests.filter((r) => r.status === 'pending').map((r) => r.class_name).join(', ')}</b>
+          {' '}— waiting for your teacher to approve it.
+        </div>
+      )}
+
       {/* CLASS SELECTOR TABS */}
-      {user?.classes?.length > 1 && (
+      {user?.classes?.length > 0 && (
         <div className="row" style={{ gap: 8, marginBottom: 16, overflowX: 'auto', paddingBottom: 4 }}>
           {user.classes.map((c) => (
             <button
@@ -774,7 +783,7 @@ function AssessmentResult({ attemptId, onBack }) {
 
               {item.ai_explanation && (
                 <div className="aibox">
-                  <span className="chip ai">AI-generated</span> {item.ai_explanation}
+                  <span className="chip ai">AI-generated</span> {cleanAiText(item.ai_explanation)}
                   <div className="small muted" style={{ marginTop: 4 }}>
                     Advisory explanation • Not yet verified by your teacher.
                   </div>

@@ -1,4 +1,4 @@
-﻿import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { get, post, put, patch, del } from '../api';
 import { MathText, SystemDisplay } from '../components/MathDisplay';
@@ -181,6 +181,7 @@ export function ItemBankView() {
         assessments={assessments}
         competencies={competencies}
         taxonomy={taxonomy}
+        showToast={showToast}
         onClose={() => setIsModalOpen(false)}
         onSaved={() => { setIsModalOpen(false); loadItems(); showToast('Item saved successfully.'); }}
       />
@@ -203,7 +204,7 @@ export function ItemBankView() {
   );
 }
 
-function ItemEditorModal({ isOpen, item, assessments, competencies, taxonomy, onClose, onSaved }) {
+function ItemEditorModal({ isOpen, item, assessments, competencies, taxonomy, showToast, onClose, onSaved }) {
   const [assessmentId, setAssessmentId] = useState('');
   const [competencyId, setCompetencyId] = useState('');
   const [itemType, setItemType] = useState('multiple_choice');
@@ -217,6 +218,8 @@ function ItemEditorModal({ isOpen, item, assessments, competencies, taxonomy, on
   ]);
   const [errors, setErrors] = useState({});
   const [saving, setSaving] = useState(false);
+  const [tagging, setTagging] = useState(false);
+  const [autoTagOnSave, setAutoTagOnSave] = useState(true);
 
   useEffect(() => {
     if (item) {
@@ -255,6 +258,7 @@ function ItemEditorModal({ isOpen, item, assessments, competencies, taxonomy, on
       setOptions([{ text: '', code: '' }, { text: '', code: '' }, { text: '', code: '' }, { text: '', code: '' }]);
     }
     setErrors({});
+    setAutoTagOnSave(!item);
   }, [item, assessments, competencies, isOpen]);
 
   const handleItemTypeChange = (nextType) => {
@@ -274,10 +278,58 @@ function ItemEditorModal({ isOpen, item, assessments, competencies, taxonomy, on
     setOptions(next);
   };
 
+  const handleAutoTag = async () => {
+    const hasWrongOption = options.some((o, idx) => idx !== correctIdx && o.text.trim());
+    if (!hasWrongOption) {
+      showToast('Enter at least one incorrect answer choice first.');
+      return;
+    }
+    setTagging(true);
+    try {
+      const res = await post('/api/items/suggest-tags', {
+        stem,
+        system: systemText.split('\n').map((s) => s.trim()).filter(Boolean),
+        options: options.map((opt, idx) => ({ text: opt.text, correct: idx === correctIdx })),
+      });
+      if (Array.isArray(res.tags)) {
+        setOptions((prev) => prev.map((opt, idx) => (
+          idx === correctIdx ? opt : { ...opt, code: res.tags[idx] || '' }
+        )));
+        showToast(`Misconception tags chosen (${res.source === 'gemini' ? 'Gemini AI' : 'Mock AI'}).`);
+      }
+    } catch (err) {
+      showToast(err.message);
+    } finally {
+      setTagging(false);
+    }
+  };
+
   const handleSubmit = async (e) => {
     e.preventDefault();
     setErrors({});
     setSaving(true);
+
+    let finalOptions = options;
+    if (itemType !== 'fill_blank' && autoTagOnSave) {
+      const needsTags = options.some((o, idx) => idx !== correctIdx && o.text.trim() && !o.code);
+      if (needsTags) {
+        try {
+          const res = await post('/api/items/suggest-tags', {
+            stem,
+            system: systemText.split('\n').map((s) => s.trim()).filter(Boolean),
+            options: options.map((opt, idx) => ({ text: opt.text, correct: idx === correctIdx })),
+          });
+          if (Array.isArray(res.tags)) {
+            finalOptions = options.map((opt, idx) => (
+              idx === correctIdx || opt.code ? opt : { ...opt, code: res.tags[idx] || '' }
+            ));
+            setOptions(finalOptions);
+          }
+        } catch {
+          // Fall back to saving without AI tags if AI is unavailable
+        }
+      }
+    }
 
     const payload = {
       assessment_id: assessmentId,
@@ -289,7 +341,7 @@ function ItemEditorModal({ isOpen, item, assessments, competencies, taxonomy, on
       ...(itemType === 'fill_blank'
         ? { correct_answer: correctAnswer }
         : {
-            options: options.map((opt, idx) => ({
+            options: finalOptions.map((opt, idx) => ({
               text: opt.text,
               correct: idx === correctIdx,
               code: idx === correctIdx ? null : opt.code || null,
@@ -360,7 +412,12 @@ function ItemEditorModal({ isOpen, item, assessments, competencies, taxonomy, on
           </div>
         ) : (
           <div className={`field ${errors.options ? 'bad' : ''}`}>
-            <label>Answer Choices <span className="muted small">(select the radio for the correct option; optionally tag incorrect choices)</span></label>
+            <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center' }}>
+              <label style={{ margin: 0 }}>Answer Choices <span className="muted small">(select the radio for the correct option)</span></label>
+              <button type="button" className="btn small" onClick={handleAutoTag} disabled={tagging || saving}>
+                {tagging ? 'Tagging...' : 'Auto-Tag with AI'}
+              </button>
+            </div>
             {options.map((opt, k) => (
               <div key={k} className="opt-edit">
                 <input type="radio" name="correct_choice" checked={correctIdx === k} onChange={() => setCorrectIdx(k)} aria-label={`Correct option ${'ABCD'[k]}`} />
@@ -371,6 +428,10 @@ function ItemEditorModal({ isOpen, item, assessments, competencies, taxonomy, on
                 </select>
               </div>
             ))}
+            <label className="row small muted" style={{ alignItems: 'center', gap: 6, marginTop: 4, cursor: 'pointer' }}>
+              <input type="checkbox" checked={autoTagOnSave} onChange={(e) => setAutoTagOnSave(e.target.checked)} />
+              Auto-tag untagged wrong choices with AI when saving
+            </label>
             {errors.options && <div className="err">{errors.options}</div>}
           </div>
         )}
@@ -398,6 +459,8 @@ function AssessmentModal({ isOpen, classes, onClose, onSaved }) {
   const [showResultsFlag, setShowResultsFlag] = useState(true);
   const [errors, setErrors] = useState({});
   const [saving, setSaving] = useState(false);
+  const [tagging, setTagging] = useState(false);
+  const [autoTagOnSave, setAutoTagOnSave] = useState(true);
 
   useEffect(() => {
     if (isOpen) {

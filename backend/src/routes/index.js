@@ -1,4 +1,4 @@
-﻿// Controllers (SDD "Route Handlers"). Thin: authenticate, authorize, call a service.
+// Controllers (SDD "Route Handlers"). Thin: authenticate, authorize, call a service.
 const db = require('../db');
 const config = require('../config');
 const { route, auth, rateLimitLogin, HttpError } = require('../http');
@@ -119,6 +119,11 @@ route('GET', '/api/items', auth('teacher', 'admin'), (ctx) => ({
   assessments: content.allowedAssessments(ctx.user).map(content.presentAssessment),
   classes: content.allowedClasses(ctx.user).map((c) => ({ id: c.id, name: c.name })),
 }));
+route('POST', '/api/items/suggest-tags', auth('teacher', 'admin'), async (ctx) => {
+  const result = await ai.suggestMisconceptionTags(ctx.body || {});
+  if (!result.ok) throw new HttpError(503, result.reason || 'AI tag suggestion unavailable.');
+  return result;
+});
 route('POST', '/api/items', auth('teacher', 'admin'), (ctx) => ({ item: content.createItem(ctx.user, ctx.body) }));
 route('PUT', '/api/items/:id', auth('teacher', 'admin'), (ctx) => ({ item: content.updateItem(ctx.user, ctx.params.id, ctx.body) }));
 route('DELETE', '/api/items/:id', auth('teacher', 'admin'), (ctx) => content.deleteItem(ctx.user, ctx.params.id));
