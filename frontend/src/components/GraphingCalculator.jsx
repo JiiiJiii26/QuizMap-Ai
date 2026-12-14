@@ -1,4 +1,4 @@
-﻿import React, { useState, useEffect, useRef, useMemo } from 'react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
 
 const PALETTE = ['#2f4bd0', '#c93a3a', '#1b8f63', '#6b3fc7', '#b96e00', '#0284c7'];
 
@@ -307,10 +307,13 @@ export function GraphingCalculator({ initialEquations }) {
     const rect = canvas.getBoundingClientRect();
     const W = Math.max(300, Math.floor(rect.width));
     const H = Math.max(360, Math.floor(rect.height));
-    canvas.width = W * dpr;
-    canvas.height = H * dpr;
+    if (canvas.width !== W * dpr || canvas.height !== H * dpr) {
+      canvas.width = W * dpr;
+      canvas.height = H * dpr;
+    }
     const ctx = canvas.getContext('2d');
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, W, H);
 
     const isDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
     const bgCol = isDark ? '#141824' : '#ffffff';
@@ -502,11 +505,12 @@ export function GraphingCalculator({ initialEquations }) {
     }
   }, [parsed, intersections, view, hover]);
 
-  const handleMouseDown = (e) => {
-    dragRef.current = { x: e.clientX, y: e.clientY, cx: view.cx, cy: view.cy };
+  const handlePointerDown = (e) => {
+    e.currentTarget.setPointerCapture(e.pointerId);
+    dragRef.current = { x: e.clientX, y: e.clientY, cx: view.cx, cy: view.cy, scale: view.scale };
   };
 
-  const handleMouseMove = (e) => {
+  const handlePointerMove = (e) => {
     const canvas = canvasRef.current;
     if (!canvas) return;
     const rect = canvas.getBoundingClientRect();
@@ -525,20 +529,23 @@ export function GraphingCalculator({ initialEquations }) {
 
         setHover({ px: p.px, py: p.py, x: p.x, y: p.y });
 
-        if (dragRef.current) {
-          const dx = (p.clientX - dragRef.current.x) / view.scale;
-          const dy = (p.clientY - dragRef.current.y) / view.scale;
+        const drag = dragRef.current;
+        if (drag) {
+          const dx = (p.clientX - drag.x) / drag.scale;
+          const dy = (p.clientY - drag.y) / drag.scale;
+          const nextCx = drag.cx - dx;
+          const nextCy = drag.cy + dy;
           setView((v) => ({
             ...v,
-            cx: dragRef.current.cx - dx,
-            cy: dragRef.current.cy + dy,
+            cx: nextCx,
+            cy: nextCy,
           }));
         }
       });
     }
   };
 
-  const handleMouseUp = () => {
+  const handlePointerUp = () => {
     dragRef.current = null;
     if (rafRef.current) {
       cancelAnimationFrame(rafRef.current);
@@ -694,15 +701,13 @@ export function GraphingCalculator({ initialEquations }) {
         <div className="card" style={{ padding: 0, overflow: 'hidden', position: 'relative', minHeight: 460 }}>
           <canvas
             ref={canvasRef}
-            onMouseDown={handleMouseDown}
-            onMouseMove={handleMouseMove}
-            onMouseUp={handleMouseUp}
-            onMouseLeave={() => {
-              handleMouseUp();
-              setHover(null);
-            }}
+            onPointerDown={handlePointerDown}
+            onPointerMove={handlePointerMove}
+            onPointerUp={handlePointerUp}
+            onPointerCancel={handlePointerUp}
+            onPointerLeave={() => setHover(null)}
             onWheel={handleWheel}
-            style={{ width: '100%', height: '100%', minHeight: 460, display: 'block', cursor: 'grab' }}
+            style={{ width: '100%', height: '100%', minHeight: 460, display: 'block', cursor: 'grab', touchAction: 'none' }}
           />
           <div style={{ position: 'absolute', top: 12, right: 12, display: 'flex', gap: 6 }}>
             <button
