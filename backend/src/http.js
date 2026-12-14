@@ -64,7 +64,7 @@ function readBody(req) {
     const chunks = [];
     req.on('data', (c) => {
       size += c.length;
-      if (size > 1_000_000) { reject(new HttpError(413, 'Request too large.')); req.destroy(); }
+      if (size > 8_000_000) { reject(new HttpError(413, 'Request too large.')); req.destroy(); }
       else chunks.push(c);
     });
     req.on('end', () => {

@@ -128,5 +128,32 @@ route('POST', '/api/items', auth('teacher', 'admin'), (ctx) => ({ item: content.
 route('PUT', '/api/items/:id', auth('teacher', 'admin'), (ctx) => ({ item: content.updateItem(ctx.user, ctx.params.id, ctx.body) }));
 route('DELETE', '/api/items/:id', auth('teacher', 'admin'), (ctx) => content.deleteItem(ctx.user, ctx.params.id));
 route('POST', '/api/assessments', auth('teacher', 'admin'), (ctx) => ({ assessment: content.createAssessment(ctx.user, ctx.body) }));
+route('POST', '/api/assessments/generate-ai', auth('teacher', 'admin'), async (ctx) => {
+  const b = ctx.body || {};
+  const generated = await ai.generateQuizItems({
+    competency_id: b.competency_id,
+    count: b.count,
+    item_type: b.item_type,
+    topic_hint: b.topic_hint,
+    source_text: b.source_text,
+    attachments: b.attachments,
+  });
+  if (!generated.ok) throw new HttpError(503, generated.reason || 'AI quiz generation unavailable.');
+  const assessment = content.createAssessment(ctx.user, {
+    title: b.title,
+    type: b.type || 'practice',
+    class_id: b.class_id,
+    description: b.description || (b.topic_hint ? `AI-generated quiz: ${String(b.topic_hint).trim().slice(0, 200)}` : 'AI-generated quiz'),
+    is_open: b.is_open === true,
+    show_results: b.show_results !== false,
+  });
+  const createdItems = [];
+  for (const item of generated.items) {
+    createdItems.push(content.createItem(ctx.user, { ...item, assessment_id: assessment.id }));
+  }
+  return { assessment: content.presentAssessment(db.assessments.get(assessment.id)), items: createdItems, source: generated.source };
+});
+route('GET', '/api/assessments/:id/details', auth('teacher', 'admin'), (ctx) => content.assessmentDetails(ctx.user, ctx.params.id));
+route('PATCH', '/api/assessments/:id', auth('teacher', 'admin'), (ctx) => ({ assessment: content.updateAssessment(ctx.user, ctx.params.id, ctx.body) }));
 route('PATCH', '/api/assessments/:id/status', auth('teacher', 'admin'), (ctx) => ({ assessment: content.setAssessmentOpen(ctx.user, ctx.params.id, ctx.body.is_open) }));
 route('PATCH', '/api/assessments/:id/results-visibility', auth('teacher', 'admin'), (ctx) => ({ assessment: content.setAssessmentResultsVisible(ctx.user, ctx.params.id, ctx.body.show_results) }));

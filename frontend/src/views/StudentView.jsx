@@ -526,7 +526,7 @@ function AssessmentPlayer({ assessmentId, onFinished, onCancel }) {
       <div className="card">
         <div className="muted small">Question {idx + 1}</div>
         <h3 style={{ fontSize: '1.12rem', margin: '4px 0 6px' }}>{currentItem.stem}</h3>
-        <SystemDisplay lines={currentItem.system} />
+        <SystemDisplay lines={currentItem.system} showGraph={currentItem.competency_method === 'graphing'} />
 
         {currentItem.item_type === 'fill_blank' ? (
           <div className="field" style={{ marginTop: 14, marginBottom: 0 }}>
@@ -763,7 +763,7 @@ function AssessmentResult({ attemptId, onBack }) {
               </summary>
               <div style={{ marginTop: 8 }}>
                 <div>{item.stem}</div>
-                <SystemDisplay lines={item.system} />
+                <SystemDisplay lines={item.system} showGraph={item.competency_method === 'graphing'} />
               </div>
               <div className="small" style={{ marginTop: 8 }}>
                 Your answer: <MathText className="bold">{item.chosen || 'none'}</MathText>

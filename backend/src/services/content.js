@@ -1,4 +1,4 @@
-﻿// ItemManagementService + CompetencyService (SDD 3.1): item bank CRUD with validation.
+// ItemManagementService + CompetencyService (SDD 3.1): item bank CRUD with validation.
 const db = require('../db');
 const audit = require('./audit');
 const { HttpError } = require('../http');
@@ -227,6 +227,84 @@ function setAssessmentResultsVisible(user, id, showResults) {
   return presentAssessment(db.assessments.get(id));
 }
 
+function updateAssessment(user, id, p = {}) {
+  const existing = db.assessments.get(id);
+  if (!existing) throw new HttpError(404, 'Assessment not found.');
+  if (!allowedAssessments(user).some((a) => a.id === id)) {
+    throw new HttpError(403, 'You cannot manage this assessment.');
+  }
+  const errors = {};
+  const patch = {};
+  if (p.title !== undefined) {
+    const title = typeof p.title === 'string' ? p.title.trim() : '';
+    if (title.length < 3 || title.length > 120) errors.title = 'Enter a title (3-120 characters).';
+    else patch.title = title;
+  }
+  if (p.type !== undefined) {
+    if (!ASSESSMENT_TYPES.includes(p.type)) errors.type = 'Choose pretest, posttest, or practice.';
+    else patch.type = p.type;
+  }
+  if (p.description !== undefined) {
+    patch.description = typeof p.description === 'string' ? p.description.trim().slice(0, 300) : '';
+  }
+  if (p.is_open !== undefined) patch.is_open = !!p.is_open;
+  if (Object.keys(errors).length) throw new HttpError(400, 'Please fix the highlighted fields.', errors);
+
+  if (Object.keys(patch).length) db.assessments.update(id, patch);
+  if (p.show_results !== undefined) setAssessmentShowResults(id, !!p.show_results);
+  audit.log('assessment_updated', { userId: user.id, targetId: id, details: patch });
+  return presentAssessment(db.assessments.get(id));
+}
+
+function assessmentDetails(user, id) {
+  const existing = db.assessments.get(id);
+  if (!existing) throw new HttpError(404, 'Assessment not found.');
+  if (!allowedAssessments(user).some((a) => a.id === id)) {
+    throw new HttpError(403, 'You cannot view this assessment.');
+  }
+  const assessment = presentAssessment(existing);
+  const items = listItems(user, { assessment_id: id });
+  const enrolledIds = db.enrollments.filter((e) => e.class_id === existing.class_id).map((e) => e.student_id);
+  const attempts = db.attempts.filter((t) => t.assessment_id === id);
+  const studentIds = Array.from(new Set([...enrolledIds, ...attempts.map((t) => t.student_id)]));
+
+  const respondents = studentIds.map((sid) => {
+    const stu = db.users.get(sid);
+    const attempt = attempts.find((t) => t.student_id === sid);
+    const openFlags = attempt
+      ? db.flags.filter((f) => f.attempt_id === attempt.id && f.status === 'advisory').length
+      : 0;
+    return {
+      student_id: sid,
+      name: stu ? stu.full_name : 'Unknown student',
+      username: stu ? stu.username : '',
+      status: attempt ? attempt.status : 'not_started',
+      attempt_id: attempt ? attempt.id : null,
+      raw_score: attempt && attempt.status === 'evaluated' ? attempt.raw_score : null,
+      total_possible: attempt && attempt.status === 'evaluated' ? attempt.total_possible : null,
+      percentage: attempt && attempt.status === 'evaluated' ? attempt.percentage : null,
+      submitted_at: attempt ? attempt.submitted_at : null,
+      open_flags: openFlags,
+    };
+  }).sort((a, b) => a.name.localeCompare(b.name));
+
+  const evaluated = respondents.filter((r) => r.status === 'evaluated');
+  const average = evaluated.length
+    ? Math.round((evaluated.reduce((s, r) => s + (Number(r.percentage) || 0), 0) / evaluated.length) * 100) / 100
+    : null;
+
+  return {
+    assessment,
+    items,
+    respondents,
+    summary: {
+      total_students: respondents.length,
+      completed: evaluated.length,
+      average,
+    },
+  };
+}
+
 module.exports = {
   listItems,
   createItem,
@@ -236,6 +314,8 @@ module.exports = {
   allowedClasses,
   presentAssessment,
   createAssessment,
+  updateAssessment,
+  assessmentDetails,
   setAssessmentOpen,
   setAssessmentResultsVisible,
   getAssessmentShowResults,
